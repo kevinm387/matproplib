@@ -50,3 +50,39 @@ mcnp_mat = my_steel.convert(MCNPNeutronicConfig.name, op_cond)
 ```
 
 All neutronics converters translate elements to thier natural nucleide abundances. The nucleides are then combined with any other isotopes on the material.
+
+### Paired GEOUNED and OpenMC exports
+
+Use `export_materials` once per model, with the material keys for all your
+regions and one temperature in kelvin. The example uses all three supported
+library keys at 300 K. It requires OpenMC. Generating the tags and density
+rows requires no CAD software.
+
+```python
+from pathlib import Path
+
+import openmc
+
+from matproplib.converters.geouned import export_materials
+
+keys = ["steel.SS316_L", "copper.Bronze", "steel.SS316_L", "tungsten.PlanseeTungsten"]
+records = export_materials(keys, temperature_k=300.0)
+
+tags = [records[key].tag for key in keys]  # ["_m2_", "_m1_", "_m2_", "_m3_"]
+rows = "".join(record.geouned_line for record in records.values())
+Path("materials.txt").write_text(rows, encoding="utf-8")
+materials = openmc.Materials([record.openmc_material for record in records.values()])
+materials.export_to_xml("materials.xml")
+```
+
+Append the corresponding tag to each component label. Set GEOUNED's
+`matFile` to `materials.txt`. Each row contains the OpenMC material ID, a
+positive mass density in g/cm³, and the key as a comment. [GEOUNED reads and
+negates the density](https://geouned-org.github.io/GEOUNED/dev/users_guide/material_allocation.html).
+The OpenMC record retains the positive density, composition and temperature.
+
+IDs start at 1 in sorted key order. Repeated keys share a record. Keep the
+key for reuse and the ID mapping with the exported model. Independent exports
+can reuse an ID for a different material, so avoid combining their records.
+Unknown keys raise `KeyError`. The steel density correlation covers 300 to
+1600 K. Bronze and Plansee tungsten use their library's constant densities.
