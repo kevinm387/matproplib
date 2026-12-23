@@ -107,6 +107,11 @@ python = "3.11"
 
 [tool.hatch.envs.mpl_conda.scripts]
 tests      = "pytest --integration {args:tests}"
+# The exporter tests skip without OpenMC, so import it first to fail instead.
+tests-paired-export = [
+  'python -c "import openmc"',
+  "pytest tests/converters/test_geouned.py",
+]
 
 [tool.ty.terminal]
 output-format = "concise"
