@@ -114,6 +114,7 @@ def test_steel_density_bounds(temperature):
 
 WATER = "fluids.Water"
 BORATED = "fluids.BoratedWater"
+HELIUM = "fluids.Helium"
 RHO = FinalDensity(0.740582068, "g/cm^3", source="density source")
 BORON = ElementalBoron(975.0, b10_atom_fraction=0.1982, source="boron source")
 
@@ -532,8 +533,8 @@ def test_borated_water_elements_bounds(ppm, b10):
         borated_water_elements(ppm, b10)
 
 
-@pytest.mark.parametrize("key", [WATER, BORATED])
-def test_single_export_still_rejects_water(key):
+@pytest.mark.parametrize("key", [WATER, BORATED, HELIUM])
+def test_single_export_still_rejects_fluids(key):
     with pytest.raises(KeyError, match=key):
         export_materials([key], temperature_k=300)
 
@@ -698,3 +699,72 @@ def test_fuel_isotopes_have_no_default():
 def test_single_export_rejects_fuel():
     with pytest.raises(KeyError, match=FUEL):
         export_materials([FUEL], temperature_k=300)
+
+
+HELIUM_RHO = FinalDensity(0.0016, "g/cm^3", source="density source")
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_helium_export(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    # Conditions of the density source are recorded and have no other effect.
+    stated = replace(HELIUM_RHO, source_conditions=at(500, pressure=3e6))
+    batch = export_material_batch([
+        MaterialRequest("gap", HELIUM, 600, HELIUM_RHO),
+        MaterialRequest("same", HELIUM, 600, replace(HELIUM_RHO, source="another")),
+        MaterialRequest("stated", HELIUM, 600, stated),
+        MaterialRequest("hot", HELIUM, 900, HELIUM_RHO),
+        MaterialRequest("si", HELIUM, 600, replace(HELIUM_RHO, value=2, unit="kg/m^3")),
+        water("water"),
+    ])
+    assert ids(batch) == {
+        "water": 1,
+        "gap": 2,
+        "same": 2,
+        "stated": 3,
+        "si": 4,
+        "hot": 5,
+    }
+    assert batch.records[1].geouned_line == f"2 0.0016 {HELIUM}\n"
+
+    batch.openmc_materials().export_to_xml(tmp_path / "materials.xml")
+    reloaded = {m.id: m for m in openmc.Materials.from_xml(tmp_path / "materials.xml")}
+    for ref, density, temperature in [
+        ("gap", 0.0016, 600),
+        ("stated", 0.0016, 600),
+        ("si", 0.002, 600),
+        ("hot", 0.0016, 900),
+    ]:
+        item = batch.resolved[ref]
+        native = reloaded[item.record.material_id]
+        assert native.density == item.content.density_g_cm3 == pytest.approx(density)
+        assert native.temperature == temperature
+        atoms = {n.name: n.percent for n in native.nuclides}
+        assert atoms == pytest.approx({"He3": 2e-6, "He4": 0.999998}, rel=1e-9)
+        assert {n.percent_type for n in native.nuclides} == {"ao"}
+        assert item.content.thermal_scattering == ()
+        assert not native._sab  # noqa: SLF001
+
+    assert batch.resolved["gap"].source_conditions is None
+    conditions = batch.resolved["stated"].source_conditions
+    assert (conditions.temperature_k, conditions.pressure_pa) == (500, 3e6)
+    evidence = batch.resolved["gap"].evidence
+    assert "coolprop" in evidence.definition_reference
+    assert evidence.density_model_reference is None
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ({"density": at(600)}, "density"),
+        ({"density": at(600, pressure=2e6)}, "density"),
+        ({"density": None}, "density"),
+        ({"boron": BORON}, "boron"),
+        ({"uranium": URANIUM}, "uranium"),
+    ],
+)
+def test_helium_rejects(change, field):
+    request = replace(MaterialRequest("x", HELIUM, 600, HELIUM_RHO), **change)
+    with pytest.raises(MaterialRequestError) as error:
+        export_material_batch([request])
+    assert [p.field for p in error.value.problems] == [field]

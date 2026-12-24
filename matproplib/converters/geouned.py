@@ -23,7 +23,7 @@ from pint.errors import PintError
 from matproplib.base import ureg
 from matproplib.conditions import OperationalConditions
 from matproplib.library.copper import Bronze
-from matproplib.library.fluids import Water, borated_water_elements
+from matproplib.library.fluids import Helium, Water, borated_water_elements
 from matproplib.library.steel import SS316_L
 from matproplib.library.tungsten import PlanseeTungsten
 from matproplib.library.uranium import UO2, uranium_dioxide_elements
@@ -132,10 +132,12 @@ _URANIUM_DIOXIDE = "uranium.UO2"
 _WATER_SCATTERING = (("c_H_in_H2O", 1.0),)
 # Keys that need a supplied density, with their thermal scattering tables.
 _SUPPLIED_DENSITY = {
+    "fluids.Helium": (),
     "fluids.Water": _WATER_SCATTERING,
     _BORATED_WATER: _WATER_SCATTERING,
     _URANIUM_DIOXIDE: (),
 }
+_FLUIDS = {"fluids.Helium": Helium, "fluids.Water": Water, _BORATED_WATER: Water}
 
 
 @dataclass(frozen=True)
@@ -679,7 +681,7 @@ def _export_state(
             density=supplied,
         )
     else:
-        source = _MATERIALS.get(state.key, Water)()
+        source = (_FLUIDS.get(state.key) or _MATERIALS[state.key])()
     if state.boron is not None:
         source.name = "Borated water"
         source.elements = borated_water_elements(*state.boron)

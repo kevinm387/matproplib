@@ -91,7 +91,8 @@ library's constant densities.
 #### Several states in one export
 
 Use `export_material_batch` when a model needs the same material at more than
-one temperature or density, or needs water or fuel. Give each use its own `ref`.
+one temperature or density, or needs water, helium or fuel. Give each use its own
+`ref`.
 
 ```python
 from matproplib.conditions import OperationalConditions
@@ -126,7 +127,8 @@ The density is either `OperationalConditions`, at which the library's own model
 is evaluated, or a `FinalDensity`. A `FinalDensity` is converted to g/cm³ and
 never adjusted, for example for boron. Library models must be evaluated at the
 transport temperature. `fluids.Water` and `fluids.BoratedWater` need a
-`FinalDensity` and use the `c_H_in_H2O` thermal scattering table.
+`FinalDensity` and use the `c_H_in_H2O` thermal scattering table. `fluids.Helium`
+also needs a `FinalDensity`, because its density depends on pressure.
 
 Boron is given as the mass of elemental boron per 10⁶ mass of solution. The
 rest is treated as H2O, without the hydrogen and oxygen of boric acid.
