@@ -54,7 +54,7 @@ All neutronics converters translate elements to thier natural nucleide abundance
 ### Paired GEOUNED and OpenMC exports
 
 Use `export_materials` once per model, with the material keys for all your
-regions and one temperature in kelvin. The example uses all three supported
+regions and one temperature in kelvin. The example uses three of the supported
 library keys at 300 K. It requires OpenMC. Generating the tags and density
 rows requires no CAD software.
 
@@ -85,7 +85,8 @@ IDs start at 1 in sorted key order. Repeated keys share a record. Keep the
 key for reuse and the ID mapping with the exported model. Independent exports
 can reuse an ID for a different material, so avoid combining their records.
 Unknown keys raise `KeyError`. The steel density correlation covers 300 to
-1600 K. Bronze and Plansee tungsten use their library's constant densities.
+1600 K. Bronze, Plansee tungsten and Zircaloy-4 (`zirconium.Zircaloy4`) use their
+library's constant densities.
 
 #### Several states in one export
 
