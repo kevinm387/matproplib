@@ -2,15 +2,30 @@
 #
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
+import hashlib
+import itertools
 import math
 import string
 import warnings
 from collections import Counter
+from dataclasses import replace
 
+import numpy as np
+import periodictable as pt
 import pytest
 
-from matproplib.converters.geouned import export_materials
+from matproplib.conditions import OperationalConditions
+from matproplib.converters.geouned import (
+    ConditionsSI,
+    ElementalBoron,
+    FinalDensity,
+    MaterialRequest,
+    MaterialRequestError,
+    export_material_batch,
+    export_materials,
+)
 from matproplib.library.copper import Bronze
+from matproplib.library.fluids import borated_water_elements
 from matproplib.library.steel import SS316_L
 from matproplib.library.tungsten import PlanseeTungsten
 
@@ -92,3 +107,456 @@ def test_steel_density_bounds(temperature):
     pytest.importorskip("openmc")
     with pytest.raises(ValueError, match="bound"):
         export_materials([STEEL], temperature_k=temperature)
+
+
+WATER = "fluids.Water"
+BORATED = "fluids.BoratedWater"
+RHO = FinalDensity(0.740582068, "g/cm^3", source="density source")
+BORON = ElementalBoron(975.0, b10_atom_fraction=0.1982, source="boron source")
+
+
+def at(temperature, **conditions):
+    return OperationalConditions(temperature=temperature, **conditions)
+
+
+def model(ref, key, temperature):
+    return MaterialRequest(ref, key, temperature, at(temperature))
+
+
+def water(ref, t=566.483, density=RHO, boron=BORON):
+    return MaterialRequest(ref, BORATED, t, density, boron=boron)
+
+
+def ids(batch):
+    return {ref: item.record.material_id for ref, item in batch.resolved.items()}
+
+
+@pytest.fixture
+def no_index():
+    # Without a cross-section index, OpenMC uses natural abundances.
+    openmc = pytest.importorskip("openmc")
+    index = openmc.config.pop("cross_sections", None)
+    yield openmc
+    if index is not None:
+        openmc.config["cross_sections"] = index
+
+
+def test_batch_matches_single_export():
+    pytest.importorskip("openmc")
+    keys = [STEEL, BRONZE, TUNGSTEN]
+    single = export_materials(keys, temperature_k=300)
+    batch = export_material_batch([model(key, key, 300) for key in keys])
+    assert batch.geouned_text() == "".join(r.geouned_line for r in single.values())
+    for record in batch.records:
+        native, expected = record.openmc_material, single[record.key].openmc_material
+        assert native.nuclides == expected.nuclides
+        assert native.temperature == expected.temperature
+        assert native.name == expected.name
+        assert native.id == expected.id
+
+
+def test_batch_two_steel_temperatures():
+    pytest.importorskip("openmc")
+    batch = export_material_batch([model("hot", STEEL, 600), model("cold", STEEL, 300)])
+    assert ids(batch) == {"cold": 1, "hot": 2}
+    assert [r.density_g_cm3 for r in batch.records] == pytest.approx(
+        [7.95443722, 7.81766488], rel=1e-12
+    )
+    assert [r.openmc_material.temperature for r in batch.records] == [300, 600]
+    assert [r.tag for r in batch.records] == ["_m1_", "_m2_"]
+
+
+def test_batch_water_sharing(no_index):  # noqa: ARG001
+    shared = export_material_batch([water("a"), water("b"), water("c")])
+    assert ids(shared) == {"a": 1, "b": 1, "c": 1}
+    assert shared.geouned_text() == "1 0.740582068 fluids.BoratedWater\n"
+    assert len(shared.openmc_materials()) == 1
+
+    split = export_material_batch([water("a"), water("b"), water("c", t=600.0)])
+    assert ids(split) == {"a": 1, "b": 1, "c": 2}
+    assert split.geouned_text() == (
+        "1 0.740582068 fluids.BoratedWater\n2 0.740582068 fluids.BoratedWater\n"
+    )
+    assert [m.temperature for m in split.openmc_materials()] == [566.483, 600]
+
+
+def test_batch_borated_water_content(no_index):
+    content = export_material_batch([water("a")]).resolved["a"].content
+    fractions = {name: fraction for name, fraction, _ in content.nuclides}
+    # OpenMC's helper gives an independent composition, which is not normalised
+    # and uses slightly different element masses.
+    helper = no_index.model.borated_water(975.0, density=0.740582068).nuclides
+    total = sum(n.percent for n in helper)
+    assert fractions == pytest.approx(
+        {n.name: n.percent / total for n in helper}, rel=2e-5
+    )
+    assert fractions == pytest.approx(
+        {
+            "B10": 0.000107376827,
+            "B11": 0.000434383149,
+            "H1": 0.666201722931,
+            "H2": 0.000103770418,
+            "O16": 0.332360043029,
+            "O17": 0.000126264891,
+            "O18": 0.000666438754,
+        },
+        abs=1e-12,
+    )
+    assert {basis for *_, basis in content.nuclides} == {"ao"}
+    assert content.thermal_scattering == (("c_H_in_H2O", 1.0),)
+    assert content.density_g_cm3 == 0.740582068
+    assert content.transport_temperature_k == 566.483
+    expansion = content.nuclide_expansion
+    assert expansion.openmc_version == no_index.__version__
+    assert expansion.cross_sections is None
+    assert expansion.cross_sections_sha256 is None
+    assert expansion.missing_isotopes == ()
+
+
+def test_batch_missing_isotope_reported(no_index, tmp_path):
+    index = tmp_path / "cross_sections.xml"
+    names = ["H1", "H2", "B10", "B11", "O16", "O17"]
+    index.write_text(
+        "<cross_sections>"
+        + "".join(
+            f'<library materials="{n}" path="{n}.h5" type="neutron"/>' for n in names
+        )
+        + "</cross_sections>",
+        encoding="utf-8",
+    )
+    with no_index.config.patch("cross_sections", index):
+        content = export_material_batch([water("a")]).resolved["a"].content
+    fractions = {name: fraction for name, fraction, _ in content.nuclides}
+    assert fractions["O16"] == pytest.approx(0.333026481783, abs=1e-12)
+    assert "O18" not in fractions
+    expansion = content.nuclide_expansion
+    assert expansion.missing_isotopes == ("O18",)
+    assert expansion.cross_sections == str(index.resolve())
+    digest = hashlib.sha256(index.read_bytes()).hexdigest()
+    assert expansion.cross_sections_sha256 == digest
+
+
+def test_batch_order_and_repeats():
+    pytest.importorskip("openmc")
+    requests = [water("w"), water("w2", t=600.0), model("s", STEEL, 300)]
+    requests.append(model("b", BRONZE, 300))
+    first = export_material_batch(requests)
+    text = first.geouned_text()
+    for order in itertools.permutations(requests):
+        again = export_material_batch(iter(order))
+        assert again.geouned_text() == text
+        assert ids(again) == ids(first)
+        assert {r: i.content for r, i in again.resolved.items()} == {
+            r: i.content for r, i in first.resolved.items()
+        }
+
+    first.records[0].openmc_material.add_nuclide("Fe56", 0.1)
+    assert again.geouned_text() == text
+    again.openmc_materials()
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"key": WATER, "boron": None},
+        {"transport_temperature_k": 566.484},
+        {"density": replace(RHO, value=0.740582069)},
+        {"density": replace(RHO, source_conditions=at(566.483))},
+        {"boron": replace(BORON, mass_ppm_of_solution=975.1)},
+        {"boron": replace(BORON, b10_atom_fraction=0.1983)},
+    ],
+)
+def test_batch_identity(other):
+    pytest.importorskip("openmc")
+    batch = export_material_batch([water("a"), replace(water("b"), **other)])
+    assert sorted(ids(batch).values()) == [1, 2]
+
+
+def test_batch_identity_of_density_basis_and_source():
+    pytest.importorskip("openmc")
+    # Bronze's library density, supplied as a value instead.
+    supplied = FinalDensity(8.8775, "g/cm^3", source="density source")
+    prescribed = MaterialRequest("b", BRONZE, 300, supplied)
+    batch = export_material_batch([model("a", BRONZE, 300), prescribed])
+    assert sorted(ids(batch).values()) == [1, 2]
+    assert batch.resolved["a"].density_basis == "library_model"
+    assert batch.resolved["b"].density_basis == "prescribed_final"
+
+    pressure = [at(566, pressure=p) for p in (1.5e7, 1.6e7)]
+    batch = export_material_batch([
+        water(str(i), density=replace(RHO, source_conditions=conditions))
+        for i, conditions in enumerate(pressure)
+    ])
+    assert ids(batch) == {"0": 1, "1": 2}
+
+    # Citations stay with each request but do not split the record.
+    batch = export_material_batch([
+        water("a"),
+        water("b", density=replace(RHO, source="another source")),
+    ])
+    assert ids(batch) == {"a": 1, "b": 1}
+    assert batch.resolved["b"].request.density.source == "another source"
+    assert batch.resolved["a"].record is batch.resolved["b"].record
+
+
+def test_batch_conditions():
+    pytest.importorskip("openmc")
+    source = OperationalConditions(
+        temperature={"value": 560, "unit": "degF"},
+        pressure={"value": 2250, "unit": "psi"},
+    )
+    batch = export_material_batch([
+        water("w", density=replace(RHO, source_conditions=source)),
+        model("s", STEEL, 300),
+        water("none"),
+    ])
+    item = batch.resolved["w"]
+    assert item.evaluated_conditions is None
+    assert item.source_conditions.temperature_k == pytest.approx(566.4833333)
+    assert item.source_conditions.pressure_pa == pytest.approx(15513203.9)
+    assert item.content.transport_temperature_k == 566.483
+    assert batch.resolved["s"].evaluated_conditions == ConditionsSI(300.0, None)
+    assert batch.resolved["s"].source_conditions is None
+    assert batch.resolved["none"].source_conditions is None
+
+    # Later changes to the caller's object do not reach the batch.
+    source.pressure = None
+    assert item.request.density.source_conditions.pressure is not None
+    with pytest.raises(TypeError):
+        batch.resolved["new"] = item
+
+
+def test_batch_supplied_density():
+    pytest.importorskip("openmc")
+    batch = export_material_batch([
+        # The steel density model stops at 300 K, but is not used here.
+        MaterialRequest("s", STEEL, 250, FinalDensity(5, "g/cm^3", "source")),
+        water("w", density=FinalDensity(0.981002532, "g/cm^3", "source")),
+        water("si", density=FinalDensity(981.002532, "kg/m^3", "source")),
+    ])
+    assert batch.resolved["s"].record.density_g_cm3 == 5
+    assert batch.resolved["w"].record.openmc_material.density == 0.981002532
+    si = batch.resolved["si"].record.density_g_cm3
+    assert si == pytest.approx(0.981002532, rel=1e-14)
+
+
+GOOD = MaterialRequest("x", STEEL, 300, at(300))
+
+
+@pytest.mark.parametrize(
+    ("bad", "field"),
+    [
+        (replace(GOOD, ref="good"), "ref"),
+        (replace(GOOD, ref=" "), "ref"),
+        (replace(GOOD, ref=1), "ref"),
+        (replace(GOOD, key="fuel.UO2"), "key"),
+        (replace(GOOD, key=["steel"]), "key"),
+        *(
+            (replace(GOOD, transport_temperature_k=t), "transport_temperature_k")
+            for t in (math.nan, math.inf, 0, -1, True, "300", [300.0], None)
+        ),
+        (replace(GOOD, density=at(301)), "density.temperature"),
+        (replace(GOOD, transport_temperature_k=299, density=at(299)), "bound"),
+        (replace(GOOD, density=at(math.nan)), "density.temperature"),
+        (replace(GOOD, density=at(np.array([300.0, 400.0]))), "density.temperature"),
+        (replace(GOOD, density=at(300, pressure=1e5)), "density.pressure"),
+        (replace(GOOD, density=at(300, magnetic_field=1)), "density.magnetic_field"),
+        (replace(GOOD, density=None), "density"),
+        (replace(GOOD, density=8.0), "density"),
+        (replace(GOOD, boron=BORON), "boron"),
+        (water("x", density=at(566.483)), "density"),
+        *(
+            (water("x", density=replace(RHO, value=v)), "density.value")
+            for v in (math.nan, math.inf, 0, -1, True, "1", np.array([1.0]))
+        ),
+        *(
+            (water("x", density=replace(RHO, unit=u)), "density.unit")
+            for u in ("K", "nonsense", "", "g/(cm^3", None)
+        ),
+        (water("x", density=replace(RHO, source=" ")), "density.source"),
+        (
+            water("x", density=replace(RHO, source_conditions=at(300, pressure=-1))),
+            "density.source_conditions.pressure",
+        ),
+        (
+            water("x", density=replace(RHO, source_conditions=300)),
+            "density.source_conditions",
+        ),
+        (water("x", boron=None), "boron"),
+        *(
+            (
+                water("x", boron=replace(BORON, mass_ppm_of_solution=ppm)),
+                "boron.mass_ppm_of_solution",
+            )
+            for ppm in (0, -1, 1e6, math.nan, True)
+        ),
+        *(
+            (
+                water("x", boron=replace(BORON, b10_atom_fraction=b10)),
+                "boron.b10_atom_fraction",
+            )
+            for b10 in (-0.1, 1.1, math.nan, True, "0.2", None)
+        ),
+        (water("x", boron=replace(BORON, source="")), "boron.source"),
+        ("steel", "request"),
+    ],
+)
+def test_batch_rejection(bad, field):
+    with pytest.raises(MaterialRequestError) as error:
+        export_material_batch([replace(GOOD, ref="good"), bad])
+    (problem,) = error.value.problems
+    assert problem.index == 1
+    if isinstance(bad, MaterialRequest) and isinstance(bad.ref, str):
+        assert problem.ref == bad.ref
+        assert f"request 1 (ref={bad.ref!r})" in str(error.value)
+    if field == "bound":
+        assert problem.field == "density.temperature"
+        assert "bound" in problem.cause
+    else:
+        assert problem.field == field
+
+
+def test_batch_rejects_whole_batch():
+    with pytest.raises(MaterialRequestError, match="Use a list"):
+        export_material_batch({"a": GOOD})
+    with pytest.raises(ValueError, match="At least one"):
+        export_material_batch([])
+    with pytest.raises(MaterialRequestError) as error:
+        export_material_batch([
+            replace(GOOD, key="unknown", transport_temperature_k=0),
+            water("w", boron=None),
+        ])
+    assert [(p.index, p.field) for p in error.value.problems] == [
+        (0, "transport_temperature_k"),
+        (0, "key"),
+        (1, "boron"),
+    ]
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda m: setattr(m, "id", 987654),
+        lambda m: setattr(m, "name", "other"),
+        lambda m: m.set_density("g/cm3", math.nextafter(m.density, 1)),
+        lambda m: m.set_density("kg/m3", m.density),
+        lambda m: setattr(m, "temperature", 567),
+        lambda m: m.nuclides.__setitem__(
+            0, m.nuclides[0]._replace(percent=m.nuclides[0].percent * (1 + 1e-14))
+        ),
+        lambda m: m.nuclides.__setitem__(0, m.nuclides[0]._replace(percent_type="wo")),
+        lambda m: m.remove_nuclide("O18"),
+        lambda m: m.add_nuclide("Fe56", 0.1),
+        lambda m: m.add_s_alpha_beta("c_D_in_D2O"),
+        lambda m: m._sab.clear(),  # noqa: SLF001
+        lambda m: m._sab.__setitem__(0, ("c_H_in_H2O", 0.5)),  # noqa: SLF001
+    ],
+)
+def test_batch_detects_edits(edit):
+    pytest.importorskip("openmc")
+    batch = export_material_batch([water("a"), model("s", STEEL, 300)])
+    edit(batch.resolved["a"].record.openmc_material)
+    with pytest.raises(ValueError, match="changed since export"):
+        batch.geouned_text()
+    with pytest.raises(ValueError, match="changed since export"):
+        batch.openmc_materials()
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_batch_round_trip(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    batch = export_material_batch([
+        water("a"),
+        water("b", t=600),
+        MaterialRequest("c", WATER, 566.483, RHO),
+        model("d", STEEL, 300),
+        model("e", STEEL, 600),
+        model("f", BRONZE, 300),
+        model("g", TUNGSTEN, 300),
+    ])
+    batch.openmc_materials().export_to_xml(tmp_path / "materials.xml")
+    reloaded = {m.id: m for m in openmc.Materials.from_xml(tmp_path / "materials.xml")}
+    rows = [line.split() for line in batch.geouned_text().splitlines()]
+    assert [int(row[0]) for row in rows] == sorted(reloaded) == list(range(1, 8))
+    for item in batch.resolved.values():
+        native, content = reloaded[item.record.material_id], item.content
+        assert tuple(map(tuple, native.nuclides)) == content.nuclides
+        assert tuple(native._sab) == content.thermal_scattering  # noqa: SLF001
+        assert native.density_units == "g/cm3"
+        assert native.density == content.density_g_cm3
+        assert native.temperature == content.transport_temperature_k
+        row = rows[item.record.material_id - 1]
+        assert float(row[1]) == content.density_g_cm3
+        assert row[2] == item.request.key
+
+
+def _boron(content, mass):
+    # Boron ppm by mass of solution, and B-10 atom fraction.
+    atoms = {name: fraction for name, fraction, _ in content.nuclides}
+    total = sum(fraction * mass(name) for name, fraction in atoms.items())
+    boron = {name: atoms.get(name, 0) for name in ("B10", "B11")}
+    ppm = 1e6 * sum(n * mass(name) for name, n in boron.items()) / total
+    return ppm, boron["B10"] / sum(boron.values())
+
+
+@pytest.mark.parametrize("b10", [0, 0.1982, 1])
+def test_batch_boron_recalculation(no_index, b10):
+    request = water("a", boron=replace(BORON, b10_atom_fraction=b10))
+    content = export_material_batch([request]).resolved["a"].content
+    names = {name for name, *_ in content.nuclides}
+    assert ("B10" in names) == (b10 > 0)
+    assert ("B11" in names) == (b10 < 1)
+
+    # The library's natural H and O masses with its isotopic boron masses.
+    library = {"H": pt.H.mass, "O": pt.O.mass, "B10": pt.B[10].mass}
+    library["B11"] = pt.B[11].mass
+    ppm, fraction = _boron(content, lambda n: library.get(n) or library[n[0]])
+    assert ppm == pytest.approx(975, rel=1e-9)
+    assert fraction == pytest.approx(b10, rel=1e-9)
+
+    # OpenMC's isotope masses throughout.
+    ppm, fraction = _boron(content, no_index.data.atomic_mass)
+    assert ppm == pytest.approx(975, rel=1e-4)
+    assert fraction == pytest.approx(b10, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("ppm", "b10"), [(0, 0.2), (1e6, 0.2), (math.nan, 0.2), (975, -0.1), (975, 1.1)]
+)
+def test_borated_water_elements_bounds(ppm, b10):
+    with pytest.raises(ValueError, match="must be"):
+        borated_water_elements(ppm, b10)
+
+
+@pytest.mark.parametrize("key", [WATER, BORATED])
+def test_single_export_still_rejects_water(key):
+    with pytest.raises(KeyError, match=key):
+        export_materials([key], temperature_k=300)
+
+
+def test_batch_evidence():
+    pytest.importorskip("openmc")
+    steel = FinalDensity(7.9, "g/cm^3", source="density source")
+    batch = export_material_batch([
+        model("bronze", BRONZE, 300),
+        model("steel", STEEL, 300),
+        model("tungsten", TUNGSTEN, 300),
+        MaterialRequest("water", WATER, 300, RHO),
+        water("borated"),
+        MaterialRequest("supplied", STEEL, 300, steel),
+    ])
+    evidence = {ref: item.evidence for ref, item in batch.resolved.items()}
+    assert all(e.composition_reference is None for e in evidence.values())
+
+    assert evidence["bronze"].definition_reference is None
+    assert "choong1975" in evidence["steel"].definition_reference
+    assert evidence["tungsten"].definition_reference is not None
+    assert "coolprop" in evidence["water"].definition_reference
+    assert evidence["borated"].definition_reference.startswith("Water only: ")
+
+    assert "Equation 18" in evidence["steel"].density_model_reference
+    assert evidence["steel"].density_model_range_k == (300, 1600)
+    for ref in ("bronze", "tungsten", "water", "borated", "supplied"):
+        assert evidence[ref].density_model_reference is None
+        assert evidence[ref].density_model_range_k is None
