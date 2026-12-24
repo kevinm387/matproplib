@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Fluid materials"""
 
+import periodictable as pt
 from CoolProp.CoolProp import PropsSI
 from pydantic import Field
 
@@ -99,6 +100,55 @@ Water = material(
     converters=OpenMCNeutronicConfig(),
     reference=COOLPROP_7,
 )
+
+
+def borated_water_elements(
+    mass_ppm_of_solution: float, b10_atom_fraction: float
+) -> Elements:
+    """Composition of water containing dissolved boron
+
+    Parameters
+    ----------
+    mass_ppm_of_solution:
+        Mass of elemental boron per 10^6 mass of solution
+    b10_atom_fraction:
+        Fraction of the boron atoms that are B-10. The rest are B-11
+
+    Returns
+    -------
+    :
+        Elements with explicit boron isotopes, leaving out one with no atoms
+
+    Raises
+    ------
+    ValueError
+        An input is outside its physical range
+
+    Notes
+    -----
+    The mass that is not boron is H2O. Hydrogen and oxygen from the dissolved
+    compound, such as boric acid, are not represented.
+    """
+    if not 0 < mass_ppm_of_solution < 1e6:  # noqa: PLR2004
+        raise ValueError("Boron must be above 0 and below 1e6 ppm by mass of solution")
+    if not 0 <= b10_atom_fraction <= 1:
+        raise ValueError("B-10 atom fraction must be from 0 to 1")
+
+    boron = mass_ppm_of_solution * 1e-6
+    water_mass = 2 * pt.H.mass + pt.O.mass
+    b10 = b10_atom_fraction * pt.B[10].mass
+    b11 = (1 - b10_atom_fraction) * pt.B[11].mass
+    masses = {
+        "H": (1 - boron) * 2 * pt.H.mass / water_mass,
+        "O": (1 - boron) * pt.O.mass / water_mass,
+        "B10": boron * b10 / (b10 + b11),
+        "B11": boron * b11 / (b10 + b11),
+    }
+    return Elements.model_validate({
+        **{name: mass for name, mass in masses.items() if mass > 0},
+        "fraction_type": "mass",
+    })
+
 
 Air = material(
     "Air (gas)",

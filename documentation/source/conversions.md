@@ -86,3 +86,51 @@ key for reuse and the ID mapping with the exported model. Independent exports
 can reuse an ID for a different material, so avoid combining their records.
 Unknown keys raise `KeyError`. The steel density correlation covers 300 to
 1600 K. Bronze and Plansee tungsten use their library's constant densities.
+
+#### Several states in one export
+
+Use `export_material_batch` when a model needs the same material at more than
+one temperature or density, or needs water. Give each use its own `ref`.
+
+```python
+from matproplib.conditions import OperationalConditions
+from matproplib.converters.geouned import (
+    ElementalBoron,
+    FinalDensity,
+    MaterialRequest,
+    export_material_batch,
+)
+
+density = FinalDensity(0.74, "g/cm^3", source="Your citation")
+boron = ElementalBoron(975.0, b10_atom_fraction=0.1982, source="Your citation")
+batch = export_material_batch([
+    MaterialRequest("cold", "steel.SS316_L", 300.0, OperationalConditions(temperature=300)),
+    MaterialRequest("hot", "steel.SS316_L", 600.0, OperationalConditions(temperature=600)),
+    MaterialRequest("inlet", "fluids.BoratedWater", 566.0, density, boron=boron),
+    MaterialRequest("outlet", "fluids.BoratedWater", 566.0, density, boron=boron),
+])
+
+tags = {ref: item.record.tag for ref, item in batch.resolved.items()}
+rows = batch.geouned_text()
+materials = batch.openmc_materials()
+Path("materials.txt").write_text(rows, encoding="utf-8")
+materials.export_to_xml("materials.xml")
+```
+
+The density is either `OperationalConditions`, at which the library's own model
+is evaluated, or a `FinalDensity`. A `FinalDensity` is converted to g/cm³ and
+never adjusted, for example for boron. Library models must be evaluated at the
+transport temperature. `fluids.Water` and `fluids.BoratedWater` need a
+`FinalDensity` and use the `c_H_in_H2O` thermal scattering table.
+
+Boron is given as the mass of elemental boron per 10⁶ mass of solution. The
+rest is treated as H2O, without the hydrogen and oxygen of boric acid.
+
+Requests share a record only when the material, temperature, density, conditions
+and boron are all equal. Here `inlet` and `outlet` share one. IDs are unique
+within a batch and can change when its requests change. Any invalid request
+raises `MaterialRequestError`, which lists every problem, and nothing is
+exported. Both output methods refuse if an OpenMC material has been edited since
+the export. Each entry of `batch.resolved` also holds the nuclides, conditions and
+library references. The caller remains responsible for giving each region the
+right `ref`.
