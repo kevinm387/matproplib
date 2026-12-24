@@ -21,6 +21,7 @@ from matproplib.converters.geouned import (
     FinalDensity,
     MaterialRequest,
     MaterialRequestError,
+    UraniumIsotopes,
     export_material_batch,
     export_materials,
 )
@@ -33,6 +34,7 @@ BRONZE = "copper.Bronze"
 STEEL = "steel.SS316_L"
 TUNGSTEN = "tungsten.PlanseeTungsten"
 ZIRCALOY = "zirconium.Zircaloy4"
+FUEL = "uranium.UO2"
 
 
 def test_paired_export():
@@ -593,3 +595,106 @@ def test_zircaloy_export(tmp_path):
     assert "Equation 3-8" in evidence.density_model_reference
     assert evidence.density_model_range_k is None
     assert batch.resolved["supplied"].evidence.density_model_reference is None
+
+
+URANIUM = UraniumIsotopes(u234=0.03, u235=3.5, u236=0.01, source="isotope source")
+FUEL_RHO = FinalDensity(10.4, "g/cm^3", source="density source")
+
+
+def fuel(ref, t=600, density=FUEL_RHO, uranium=URANIUM):
+    return MaterialRequest(ref, FUEL, t, density, uranium=uranium)
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_fuel_export(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    batch = export_material_batch([
+        fuel("a", uranium=replace(URANIUM, u235=4.0)),
+        fuel("b"),
+        fuel("same", uranium=replace(URANIUM, source="another source")),
+        fuel("hot", t=900),
+        fuel("dense", density=replace(FUEL_RHO, value=10500, unit="kg/m^3")),
+        water("water"),
+        model("cladding", ZIRCALOY, 600),
+    ])
+    assert ids(batch) == {
+        "water": 1,
+        "b": 2,
+        "same": 2,
+        "a": 3,
+        "dense": 4,
+        "hot": 5,
+        "cladding": 6,
+    }
+    assert batch.records[1].geouned_line == f"2 10.4 {FUEL}\n"
+    assert batch.resolved["same"].request.uranium.source == "another source"
+
+    batch.openmc_materials().export_to_xml(tmp_path / "materials.xml")
+    reloaded = {m.id: m for m in openmc.Materials.from_xml(tmp_path / "materials.xml")}
+    for ref, u235, density in [("a", 4.0, 10.4), ("b", 3.5, 10.4), ("dense", 3.5, 10.5)]:
+        item = batch.resolved[ref]
+        native = reloaded[item.record.material_id]
+        assert native.density == item.content.density_g_cm3 == pytest.approx(density)
+        assert native.temperature == 600
+        assert item.content.thermal_scattering == ()
+        assert not native._sab  # noqa: SLF001
+
+        atoms = {n.name: n.percent for n in native.nuclides}
+        assert {n.percent_type for n in native.nuclides} == {"ao"}
+        uranium = {n: atoms[n] for n in ("U234", "U235", "U236", "U238")}
+        oxygen = sum(p for n, p in atoms.items() if n.startswith("O"))
+        assert set(atoms) - set(uranium) <= {"O16", "O17", "O18"}
+        assert oxygen == pytest.approx(2 * sum(uranium.values()), rel=1e-12)
+        mass = {n: p * openmc.data.atomic_mass(n) for n, p in uranium.items()}
+        assert {n: 100 * m / sum(mass.values()) for n, m in mass.items()} == (
+            pytest.approx(
+                {"U234": 0.03, "U235": u235, "U236": 0.01, "U238": 99.96 - u235},
+                rel=1e-6,
+            )
+        )
+
+
+def test_fuel_evidence():
+    pytest.importorskip("openmc")
+    absent = replace(URANIUM, u234=0, u236=0)
+    item = export_material_batch([fuel("a", uranium=absent)]).resolved["a"]
+    names = {name for name, *_ in item.content.nuclides}
+    assert {n for n in names if n.startswith("U")} == {"U235", "U238"}
+    assert item.density_basis == "prescribed_final"
+    assert "matlib2026" in item.evidence.definition_reference
+    assert item.evidence.composition_reference is None
+    assert item.evidence.density_model_reference is None
+
+
+@pytest.mark.parametrize(
+    ("bad", "field"),
+    [
+        (fuel("x", uranium=None), "uranium"),
+        (fuel("x", uranium=3.5), "uranium"),
+        (fuel("x", uranium=replace(URANIUM, u235=99.97)), "uranium"),
+        (fuel("x", uranium=replace(URANIUM, source=" ")), "uranium.source"),
+        *(
+            (fuel("x", uranium=replace(URANIUM, **{name: value})), f"uranium.{name}")
+            for name in ("u234", "u235", "u236")
+            for value in (-0.1, 100.1, math.nan, None, "1", True, np.array([1.0]))
+        ),
+        (fuel("x", density=at(600)), "density"),
+        (replace(fuel("x"), boron=BORON), "boron"),
+        (replace(GOOD, uranium=URANIUM), "uranium"),
+        (replace(water("x"), uranium=URANIUM), "uranium"),
+    ],
+)
+def test_fuel_rejects(bad, field):
+    with pytest.raises(MaterialRequestError) as error:
+        export_material_batch([replace(GOOD, ref="good"), bad])
+    assert [(p.index, p.field) for p in error.value.problems] == [(1, field)]
+
+
+def test_fuel_isotopes_have_no_default():
+    with pytest.raises(TypeError, match="u236"):
+        UraniumIsotopes(u234=0.03, u235=3.5, source="isotope source")
+
+
+def test_single_export_rejects_fuel():
+    with pytest.raises(KeyError, match=FUEL):
+        export_materials([FUEL], temperature_k=300)

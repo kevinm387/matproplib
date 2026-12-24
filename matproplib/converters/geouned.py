@@ -26,6 +26,7 @@ from matproplib.library.copper import Bronze
 from matproplib.library.fluids import Water, borated_water_elements
 from matproplib.library.steel import SS316_L
 from matproplib.library.tungsten import PlanseeTungsten
+from matproplib.library.uranium import UO2, uranium_dioxide_elements
 from matproplib.library.zirconium import Zircaloy4
 from matproplib.properties.dependent import Density
 
@@ -126,10 +127,15 @@ def export_materials(
 
 
 _BORATED_WATER = "fluids.BoratedWater"
+_URANIUM_DIOXIDE = "uranium.UO2"
 # Bound hydrogen applies to both water keys. Library conversion does not add it.
 _WATER_SCATTERING = (("c_H_in_H2O", 1.0),)
 # Keys that need a supplied density, with their thermal scattering tables.
-_FLUIDS = {"fluids.Water": _WATER_SCATTERING, _BORATED_WATER: _WATER_SCATTERING}
+_SUPPLIED_DENSITY = {
+    "fluids.Water": _WATER_SCATTERING,
+    _BORATED_WATER: _WATER_SCATTERING,
+    _URANIUM_DIOXIDE: (),
+}
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,20 @@ class ElementalBoron:
     """Citation or derivation of the values"""
 
 
+@dataclass(frozen=True, kw_only=True)
+class UraniumIsotopes:
+    """Isotopes of uranium, as weight percent of the uranium.
+
+    The rest is U-238. Write 0 for an isotope that is absent.
+    """
+
+    u234: float
+    u235: float
+    u236: float
+    source: str
+    """Citation or derivation of the values"""
+
+
 @dataclass(frozen=True)
 class MaterialRequest:
     """One material in one state, for use in a batch export."""
@@ -173,6 +193,8 @@ class MaterialRequest:
     """Conditions at which to evaluate the library density, or a supplied value"""
     boron: ElementalBoron | None = None
     """Required for fluids.BoratedWater and not accepted for other keys"""
+    uranium: UraniumIsotopes | None = None
+    """Required for uranium.UO2 and not accepted for other keys"""
 
 
 @dataclass(frozen=True)
@@ -330,6 +352,7 @@ class _State:
     density_basis: Literal["library_model", "prescribed_final"]
     conditions: ConditionsSI | None
     boron: tuple[float, float] | None
+    uranium: tuple[float, float, float] | None
 
     def order(self) -> tuple:
         """Sort key that also handles absent values"""  # noqa: DOC201
@@ -343,6 +366,7 @@ class _State:
             if conditions is None
             else (conditions.temperature_k, conditions.pressure_pa or 0.0),
             self.boron or (),
+            self.uranium or (),
         )
 
 
@@ -438,12 +462,15 @@ def _check_request(
         request.transport_temperature_k, "transport_temperature_k", problems
     )
     key = request.key
-    if not isinstance(key, str) or (key not in _MATERIALS and key not in _FLUIDS):
+    if not isinstance(key, str) or (
+        key not in _MATERIALS and key not in _SUPPLIED_DENSITY
+    ):
         # What else is valid depends on the key.
         problems.append(("key", f"No batch export for {key!r}"))
         return None
 
     boron = _check_boron(request, problems)
+    uranium = _check_uranium(request, problems)
 
     if isinstance(request.density, FinalDensity):
         basis = "prescribed_final"
@@ -462,7 +489,7 @@ def _check_request(
 
     if len(problems) > before:
         return None
-    return _State(key, temperature, density, basis, conditions, boron)
+    return _State(key, temperature, density, basis, conditions, boron, uranium)
 
 
 def _positive(value, name: str, problems: list[tuple[str, str]]) -> float | None:
@@ -511,6 +538,45 @@ def _check_boron(
     return None if ppm is None else (ppm, float(b10))
 
 
+def _check_uranium(
+    request: MaterialRequest, problems: list[tuple[str, str]]
+) -> tuple[float, float, float] | None:
+    uranium = request.uranium
+    if request.key != _URANIUM_DIOXIDE:
+        if uranium is not None:
+            problems.append(("uranium", f"Only accepted for {_URANIUM_DIOXIDE}"))
+        return None
+    if not isinstance(uranium, UraniumIsotopes):
+        problems.append((
+            "uranium",
+            f"UraniumIsotopes is required for {_URANIUM_DIOXIDE}",
+        ))
+        return None
+
+    before = len(problems)
+    _check_source(uranium.source, "uranium.source", problems)
+    weights = {name: getattr(uranium, name) for name in ("u234", "u235", "u236")}
+    for name, weight in weights.items():
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, Real)
+            or not 0 <= weight <= 100  # noqa: PLR2004
+        ):
+            problems.append((
+                f"uranium.{name}",
+                f"Expected a scalar from 0 to 100 weight percent, not {weight!r}",
+            ))
+    if len(problems) > before:
+        return None
+    weights = {name: float(weight) for name, weight in weights.items()}
+    try:
+        uranium_dioxide_elements(**weights)
+    except ValueError as error:
+        problems.append(("uranium", str(error)))
+        return None
+    return tuple(weights.values())
+
+
 def _check_final_density(
     density: FinalDensity, problems: list[tuple[str, str]]
 ) -> tuple[float | None, ConditionsSI | None]:
@@ -547,7 +613,7 @@ def _check_library_density(
     temperature: float | None,
     problems: list[tuple[str, str]],
 ) -> tuple[float | None, ConditionsSI | None]:
-    if request.key in _FLUIDS:
+    if request.key in _SUPPLIED_DENSITY:
         problems.append(("density", f"{request.key} requires a FinalDensity"))
         return None, None
 
@@ -605,13 +671,21 @@ def _export_state(
     from openmc.mixin import IDWarning  # noqa: PLC0415
 
     from_model = state.density_basis == "library_model"
-    source = _MATERIALS.get(state.key, Water)()
+    supplied = Density(value=state.density_g_cm3, unit="g/cm^3")
+    if state.uranium is not None:
+        u234, u235, u236 = state.uranium
+        source = UO2(
+            elements=uranium_dioxide_elements(u234=u234, u235=u235, u236=u236),
+            density=supplied,
+        )
+    else:
+        source = _MATERIALS.get(state.key, Water)()
     if state.boron is not None:
         source.name = "Borated water"
         source.elements = borated_water_elements(*state.boron)
     evidence = _evidence(source, state, from_model=from_model)
     if not from_model:
-        source.density = Density(value=state.density_g_cm3, unit="g/cm^3")
+        source.density = supplied
     source.converters.openmc.material_id = material_id
 
     # Allow only the expected reuse of this ID, as for export_materials.
@@ -630,7 +704,7 @@ def _export_state(
         )
     # Library units are kg/m³. Undo any rounding from that conversion.
     native.set_density("g/cm3", state.density_g_cm3)
-    scattering = _FLUIDS.get(state.key, ())
+    scattering = _SUPPLIED_DENSITY.get(state.key, ())
     for table, fraction in scattering:
         native.add_s_alpha_beta(table, fraction)
 

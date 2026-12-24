@@ -91,7 +91,7 @@ library's constant densities.
 #### Several states in one export
 
 Use `export_material_batch` when a model needs the same material at more than
-one temperature or density, or needs water. Give each use its own `ref`.
+one temperature or density, or needs water or fuel. Give each use its own `ref`.
 
 ```python
 from matproplib.conditions import OperationalConditions
@@ -99,16 +99,20 @@ from matproplib.converters.geouned import (
     ElementalBoron,
     FinalDensity,
     MaterialRequest,
+    UraniumIsotopes,
     export_material_batch,
 )
 
 density = FinalDensity(0.74, "g/cm^3", source="Your citation")
 boron = ElementalBoron(975.0, b10_atom_fraction=0.1982, source="Your citation")
+pellet = FinalDensity(10.4, "g/cm^3", source="Your citation")
+uranium = UraniumIsotopes(u234=0.03, u235=3.5, u236=0.0, source="Your citation")
 batch = export_material_batch([
     MaterialRequest("cold", "steel.SS316_L", 300.0, OperationalConditions(temperature=300)),
     MaterialRequest("hot", "steel.SS316_L", 600.0, OperationalConditions(temperature=600)),
     MaterialRequest("inlet", "fluids.BoratedWater", 566.0, density, boron=boron),
     MaterialRequest("outlet", "fluids.BoratedWater", 566.0, density, boron=boron),
+    MaterialRequest("fuel", "uranium.UO2", 900.0, pellet, uranium=uranium),
 ])
 
 tags = {ref: item.record.tag for ref, item in batch.resolved.items()}
@@ -127,8 +131,13 @@ transport temperature. `fluids.Water` and `fluids.BoratedWater` need a
 Boron is given as the mass of elemental boron per 10⁶ mass of solution. The
 rest is treated as H2O, without the hydrogen and oxygen of boric acid.
 
-Requests share a record only when the material, temperature, density, conditions
-and boron are all equal. Here `inlet` and `outlet` share one. IDs are unique
+`uranium.UO2` is fresh UO2 with two oxygen atoms per uranium atom. It needs a
+`FinalDensity` for the pellet, which is lower than the theoretical density.
+`UraniumIsotopes` gives weight percent of the uranium, and the rest is U-238. No
+thermal scattering table is added.
+
+Requests share a record only when the material, temperature, density, conditions,
+boron and uranium are all equal. Here `inlet` and `outlet` share one. IDs are unique
 within a batch and can change when its requests change. Any invalid request
 raises `MaterialRequestError`, which lists every problem, and nothing is
 exported. Both output methods refuse if an OpenMC material has been edited since

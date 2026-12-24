@@ -177,6 +177,12 @@ class TestUO2:
         with pytest.raises(ValueError, match="bound"):
             getattr(fuel(), prop)(at(temperature))
 
+    @pytest.mark.parametrize("prop", ["thermal_conductivity", "specific_heat_capacity"])
+    @pytest.mark.parametrize("bad", [200.0, 4000.0])
+    def test_one_bad_array_value(self, prop, bad):
+        with pytest.raises(ValueError, match="bound"):
+            getattr(fuel(), prop)(at(np.array([400.0, bad, 600.0])))
+
     def test_references(self):
         for prop, location in [
             ("thermal_conductivity", "Equations 2-1 and 2-4"),
