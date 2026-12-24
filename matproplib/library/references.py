@@ -138,3 +138,35 @@ PNNL_COMPENDIUM = {
     ],
     "url": "https://www.pnnl.gov/main/publications/external/technical_reports/PNNL-15870Rev2.pdf",
 }
+
+MATLIB_2026 = {
+    "id": "matlib2026",
+    "doi": "10.2172/3387419",
+    "type": "report",
+    "author": [
+        {"family": "Geelhood", "given": "Kenneth J."},
+        {"family": "Luscher", "given": "Walter G."},
+        {"family": "Goodson", "given": "Christine E."},
+        {"family": "Wray", "given": "Dylan F."},
+        {"family": "Corson", "given": "James"},
+        {"family": "Whitman", "given": "Joshua J."},
+    ],
+    "title": "MatLib-1.2.2: Nuclear Material Properties Library",
+    "event_date": {"raw": "2026"},
+    "annote": "PNNL-39258",
+    "url": "https://www.osti.gov/servlets/purl/3387419",
+}
+
+CHAPMAN_1976 = {
+    "id": "chapman1976",
+    "doi": "10.2172/7351903",
+    "type": "report",
+    "author": [{"family": "Chapman", "given": "R. H."}],
+    "title": (
+        "Characterization of Zircaloy-4 tubing procured for fuel cladding research"
+        " programs"
+    ),
+    "event_date": {"raw": "1976"},
+    "annote": "ORNL/NUREG/TM-29",
+    "url": "https://www.osti.gov/servlets/purl/7351903",
+}
