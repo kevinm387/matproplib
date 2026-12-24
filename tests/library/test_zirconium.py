@@ -99,6 +99,12 @@ class TestZircaloy4:
         with pytest.raises(ValueError, match="bound"):
             getattr(self.zr4, prop)(at(temperature))
 
+    @pytest.mark.parametrize("prop", ["thermal_conductivity", "specific_heat_capacity"])
+    @pytest.mark.parametrize("bad", [200.0, 2000.0])
+    def test_one_bad_array_value(self, prop, bad):
+        with pytest.raises(ValueError, match="bound"):
+            getattr(self.zr4, prop)(at(np.array([300.0, bad, 600.0])))
+
     def test_references(self):
         assert "chapman1976" in str(self.zr4.elements.reference)
         for prop, equation in [

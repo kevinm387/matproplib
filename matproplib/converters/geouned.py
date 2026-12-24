@@ -26,6 +26,7 @@ from matproplib.library.copper import Bronze
 from matproplib.library.fluids import Water, borated_water_elements
 from matproplib.library.steel import SS316_L
 from matproplib.library.tungsten import PlanseeTungsten
+from matproplib.library.zirconium import Zircaloy4
 from matproplib.properties.dependent import Density
 
 if TYPE_CHECKING:
@@ -41,6 +42,7 @@ _MATERIALS = {
     "copper.Bronze": Bronze,
     "steel.SS316_L": SS316_L,
     "tungsten.PlanseeTungsten": PlanseeTungsten,
+    "zirconium.Zircaloy4": Zircaloy4,
 }
 
 

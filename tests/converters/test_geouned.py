@@ -32,6 +32,7 @@ from matproplib.library.tungsten import PlanseeTungsten
 BRONZE = "copper.Bronze"
 STEEL = "steel.SS316_L"
 TUNGSTEN = "tungsten.PlanseeTungsten"
+ZIRCALOY = "zirconium.Zircaloy4"
 
 
 def test_paired_export():
@@ -560,3 +561,35 @@ def test_batch_evidence():
     for ref in ("bronze", "tungsten", "water", "borated", "supplied"):
         assert evidence[ref].density_model_reference is None
         assert evidence[ref].density_model_range_k is None
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_zircaloy_export(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    single = export_materials([ZIRCALOY], temperature_k=600)[ZIRCALOY]
+    assert single.density_g_cm3 == pytest.approx(6.52, rel=1e-14)
+
+    supplied = FinalDensity(6.55, "g/cm^3", source="density source")
+    batch = export_material_batch([
+        model("cladding", ZIRCALOY, 600),
+        model("tube", ZIRCALOY, 600),
+        MaterialRequest("supplied", ZIRCALOY, 600, supplied),
+    ])
+    assert ids(batch) == {"cladding": 1, "tube": 1, "supplied": 2}
+    assert batch.records[0].geouned_line == single.geouned_line
+    assert batch.records[1].geouned_line == f"2 6.55 {ZIRCALOY}\n"
+
+    batch.openmc_materials().export_to_xml(tmp_path / "materials.xml")
+    reloaded = openmc.Materials.from_xml(tmp_path / "materials.xml")
+    for native, density in zip(reloaded, [6.52, 6.55], strict=True):
+        assert native.density == pytest.approx(density, rel=1e-14)
+        assert native.temperature == 600
+        elements = {name.rstrip(string.digits) for name in native.get_nuclides()}
+        assert elements == {"Zr", "Sn", "Fe", "Cr", "O"}
+        assert not native._sab  # noqa: SLF001
+
+    evidence = batch.resolved["cladding"].evidence
+    assert "chapman1976" in evidence.composition_reference
+    assert "Equation 3-8" in evidence.density_model_reference
+    assert evidence.density_model_range_k is None
+    assert batch.resolved["supplied"].evidence.density_model_reference is None
