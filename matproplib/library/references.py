@@ -170,3 +170,46 @@ CHAPMAN_1976 = {
     "annote": "ORNL/NUREG/TM-29",
     "url": "https://www.osti.gov/servlets/purl/7351903",
 }
+
+BRINKMAN_1984 = {
+    "id": "brinkman1984",
+    "doi": "10.2172/707698",
+    "type": "report",
+    "author": [
+        {"family": "Brinkman", "given": "C. R."},
+        {"family": "Sikka", "given": "V. K."},
+        {"family": "Booker", "given": "B. L. P."},
+    ],
+    "title": (
+        "Optimized Specifications for Types 304 and 316 Stainless Steel in Long-Term"
+        " High-Temperature Service Applications"
+    ),
+    "event_date": {"raw": "1984"},
+    "annote": "ORNL-6005",
+    "url": "https://www.osti.gov/servlets/purl/707698",
+}
+
+LEVINE_1967 = {
+    "id": "levine1967",
+    "doi": "10.2172/4267335",
+    "type": "report",
+    "author": [{"family": "Levine", "given": "P. J."}],
+    "title": "Radiation effects on Inconel alloy 718",
+    "event_date": {"raw": "1967"},
+    "annote": "WANL-TME-1572",
+    "url": "https://www.osti.gov/servlets/purl/4267335",
+}
+
+MUZYKA_1975 = {
+    "id": "muzyka1975",
+    "doi": "10.2172/5837725",
+    "type": "report",
+    "author": [{"family": "Muzyka", "given": "Donald R."}],
+    "title": (
+        "718 Alloy presentation, in: Status of technology of Alloy 718 for nuclear"
+        " applications. Minutes of meeting, October 30, 1975"
+    ),
+    "event_date": {"raw": "1975"},
+    "annote": "DOE/TIC-10240",
+    "url": "https://www.osti.gov/servlets/purl/5837725",
+}

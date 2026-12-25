@@ -9,7 +9,7 @@ from matproplib.base import References, rebuild
 from matproplib.conditions import OpCondT
 from matproplib.converters.base import Converters
 from matproplib.converters.neutronics import OpenMCNeutronicConfig
-from matproplib.library.references import CHOONG_1975
+from matproplib.library.references import BRINKMAN_1984, CHOONG_1975
 from matproplib.material import (
     FullMaterial,
     PropertiesT_co,
@@ -99,3 +99,57 @@ class SS316_L(FullMaterial):
         coefficient_thermal_expansion=_ss316l_thermal_expansion_coefficient,
         thermal_conductivity=_ss316l_thermal_conductivity,
     )
+
+
+@dependentphysicalproperty(
+    Density,
+    op_cond_config={"temperature": ("degK", 300, 1600)},
+    reference=annotate_reference(CHOONG_1975, "Equation 16"),
+)
+def _ss304_density(op_cond: OpCondT) -> float:
+    """Density of SS304 as a function of temperature.
+
+    The source labels the equation Type 304L. It reproduces the measured densities
+    of Type 304 in its Table 6, which set the temperature range. No uncertainty is
+    stated.
+    """  # noqa: DOC201
+    return 7984.1 - 2.6506e-1 * op_cond.temperature - 1.1580e-4 * op_cond.temperature**2
+
+
+@rebuild
+class SS304(FullMaterial):
+    """
+    Unirradiated, wrought Type 304 stainless steel.
+
+    Notes
+    -----
+    The composition is nominal, from the limits of the general ASME specification
+    given in the referenced report:
+
+    - Chromium and nickel are the midpoints of their ranges.
+    - Manganese, silicon and carbon only have a maximum, and half of it is used.
+      This is a convention, not a measured average.
+    - Phosphorus and sulfur only have a maximum, and are left out.
+    - Iron is the remainder.
+    """
+
+    name: str = Field(default="SS304")
+    elements: Elements = Field(
+        default={
+            "Fe": 0.7021,
+            "Cr": 0.19,
+            "Ni": 0.0925,
+            "Mn": 0.01,
+            "Si": 0.005,
+            "C": 0.0004,
+            "fraction_type": "mass",
+            "reference": annotate_reference(BRINKMAN_1984, "Table 2, ASME general"),
+        }
+    )
+    reference: References = CHOONG_1975
+    converters: Converters = Field(
+        default_factory=lambda: OpenMCNeutronicConfig(
+            percent_type="atomic",
+        )
+    )
+    properties: PropertiesT_co = props(as_field=True, density=_ss304_density)
