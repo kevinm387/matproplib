@@ -18,6 +18,7 @@ from matproplib.conditions import OperationalConditions
 from matproplib.converters.geouned import (
     ConditionsSI,
     ElementalBoron,
+    ElementalComposition,
     FinalDensity,
     MaterialRequest,
     MaterialRequestError,
@@ -35,6 +36,9 @@ STEEL = "steel.SS316_L"
 TUNGSTEN = "tungsten.PlanseeTungsten"
 ZIRCALOY = "zirconium.Zircaloy4"
 FUEL = "uranium.UO2"
+SS304 = "steel.SS304"
+ALLOY718 = "nickel.Alloy718"
+SUPPLIED = "supplied.Elements"
 
 
 def test_paired_export():
@@ -768,3 +772,207 @@ def test_helium_rejects(change, field):
     with pytest.raises(MaterialRequestError) as error:
         export_material_batch([request])
     assert [p.field for p in error.value.problems] == [field]
+
+
+@pytest.mark.parametrize(
+    ("key", "density", "symbols", "limits"),
+    [
+        (SS304, 7.783376, {"Fe", "Cr", "Ni", "Mn", "Si", "C"}, (300, 1600)),
+        (ALLOY718, 8.221, {"Ni", "Cr", "Fe", "Nb", "Mo", "Ti", "Al"}, None),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_alloy_export(key, density, symbols, limits):
+    pytest.importorskip("openmc")
+    single = export_materials([key], temperature_k=600)[key]
+    assert single.density_g_cm3 == pytest.approx(density, rel=1e-12)
+
+    # A supplied density is used unchanged, even far below that of the solid.
+    thin = FinalDensity(0.05, "g/cm^3", source="density source")
+    batch = export_material_batch([
+        model("solid", key, 600),
+        MaterialRequest("thin", key, 600, thin),
+    ])
+    assert ids(batch) == {"thin": 1, "solid": 2}
+    assert batch.geouned_text() == f"1 0.05 {key}\n2 {single.density_g_cm3} {key}\n"
+    for item in batch.resolved.values():
+        names = {name.rstrip(string.digits) for name, *_ in item.content.nuclides}
+        assert names == symbols
+        assert item.content.thermal_scattering == ()
+        assert item.content.density_g_cm3 == item.record.openmc_material.density
+    evidence = batch.resolved["solid"].evidence
+    assert evidence.composition_reference is not None
+    assert evidence.density_model_reference is not None
+    assert evidence.density_model_range_k == limits
+
+
+MIX = ElementalComposition(
+    {"Fe": 70.125, "Cr": 20.0, "Ta": 9.625, "B": 0.25}, source="composition source"
+)
+MIX_RHO = FinalDensity(7.5, "g/cm^3", source="density source")
+
+
+def supplied(ref, composition=MIX, density=MIX_RHO, t=600):
+    return MaterialRequest(ref, SUPPLIED, t, density, composition=composition)
+
+
+def _element_weights(native, mass):
+    grams = Counter()
+    for nuclide in native.nuclides:
+        fraction = nuclide.percent
+        if nuclide.percent_type == "ao":
+            fraction *= mass(nuclide.name)
+        grams[nuclide.name.split("_")[0].rstrip(string.digits)] += fraction
+    return {name: 100 * g / grams.total() for name, g in grams.items()}
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_supplied_export(tmp_path):
+    openmc = pytest.importorskip("openmc")
+    weights = dict(MIX.weight_percent)
+    other = {**weights, "Fe": 70.12, "Cr": 20.005}
+    batch = export_material_batch([
+        supplied("a"),
+        supplied("order", replace(MIX, weight_percent=list(weights.items())[::-1])),
+        supplied("source", replace(MIX, source="another source")),
+        supplied("other", replace(MIX, weight_percent=other)),
+        supplied("dense", density=replace(MIX_RHO, value=8000, unit="kg/m^3")),
+        supplied("hot", t=900),
+        model("steel", STEEL, 600),
+    ])
+    assert ids(batch) == {
+        "steel": 1,
+        "a": 2,
+        "order": 2,
+        "source": 2,
+        "other": 3,
+        "dense": 4,
+        "hot": 5,
+    }
+    assert batch.records[1].geouned_line == f"2 7.5 {SUPPLIED}\n"
+
+    batch.openmc_materials().export_to_xml(tmp_path / "materials.xml")
+    reloaded = {m.id: m for m in openmc.Materials.from_xml(tmp_path / "materials.xml")}
+    for ref, expected, density in [
+        ("a", weights, 7.5),
+        ("other", other, 7.5),
+        ("dense", weights, 8.0),
+    ]:
+        item = batch.resolved[ref]
+        native = reloaded[item.record.material_id]
+        assert native.density == item.content.density_g_cm3 == pytest.approx(density)
+        assert {n.percent_type for n in native.nuclides} == {"wo"}
+        found = _element_weights(native, openmc.data.atomic_mass)
+        assert found == pytest.approx(expected, rel=1e-12)
+        assert item.content.thermal_scattering == ()
+        assert not native._sab  # noqa: SLF001
+
+    # Everything that was supplied is kept with the result.
+    request = batch.resolved["source"].request
+    assert request.composition.weight_percent == tuple(weights.items())
+    assert request.composition.source == "another source"
+    assert request.density == MIX_RHO
+    evidence = batch.resolved["a"].evidence
+    assert evidence.definition_reference is None
+    assert evidence.composition_reference is None
+
+
+def test_supplied_matches_openmc():
+    openmc = pytest.importorskip("openmc")
+    native = export_material_batch([supplied("a")]).records[0].openmc_material
+    direct = openmc.Material()
+    for symbol, percent in MIX.weight_percent:
+        direct.add_element(symbol, percent, "wo")
+    direct.set_density("g/cm3", 7.5)
+    assert native.get_nuclide_atom_densities() == pytest.approx(
+        direct.get_nuclide_atom_densities(), rel=1e-12
+    )
+
+
+def test_supplied_composition_is_a_copy():
+    weights = {"Fe": 80.0, "Cr": 20.0}
+    composition = ElementalComposition(weights, source="composition source")
+    weights["Fe"] = 1.0
+    assert composition.weight_percent == (("Fe", 80.0), ("Cr", 20.0))
+    pairs = ElementalComposition(iter([["Fe", 100.0]]), source="composition source")
+    assert pairs.weight_percent == (("Fe", 100.0),)
+
+
+@pytest.mark.parametrize(("change", "ok"), [(9e-7, True), (1.1e-6, False)])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_supplied_total(change, ok, sign):
+    weights = {"Fe": 80.0 + sign * change, "Cr": 20.0}
+    request = supplied("a", replace(MIX, weight_percent=weights))
+    if ok:
+        pytest.importorskip("openmc")
+        batch = export_material_batch([request])
+        assert batch.resolved["a"].request.composition.weight_percent == tuple(
+            weights.items()
+        )
+    else:
+        with pytest.raises(MaterialRequestError, match="Adds up to"):
+            export_material_batch([request])
+
+
+WEIGHTS = "composition.weight_percent"
+
+
+@pytest.mark.parametrize(
+    ("bad", "field"),
+    [
+        (supplied("x", None), "composition"),
+        (supplied("x", {"Fe": 100.0}), "composition"),
+        (supplied("x", replace(MIX, source=" ")), "composition.source"),
+        *(
+            (supplied("x", replace(MIX, weight_percent=weights)), WEIGHTS)
+            for weights in (
+                None,
+                {},
+                "Fe",
+                ["Fe", "Cr"],
+                [("Fe", 50.0, 50.0)],
+                {"Fe": 99.0},
+                {"Fe": 101.0},
+                {"Fe": 0.8, "Cr": 0.2},
+                [("Fe", 50.0), ("Cr", 20.0), ("Fe", 30.0)],
+                [("Fe", 30.0), ("Cr", 20.0), ("Fe", 80.0)],
+                *({"Fe": 80.0, name: 20.0} for name in ("Xx", "fe", "Fe56", "", 26)),
+                *({"Fe": 80.0, name: 20.0} for name in ("U", "Tc", "Pu", "n", "D")),
+            )
+        ),
+        *(
+            (supplied("x", replace(MIX, weight_percent={"Fe": v})), f"{WEIGHTS}.Fe")
+            for v in (0, -1.0, math.nan, math.inf, "100", True, None)
+        ),
+        (supplied("x", density=at(600)), "density"),
+        (supplied("x", density=None), "density"),
+        (supplied("x", density=replace(MIX_RHO, source="")), "density.source"),
+        (replace(supplied("x"), boron=BORON), "boron"),
+        (replace(supplied("x"), uranium=URANIUM), "uranium"),
+        (replace(GOOD, composition=MIX), "composition"),
+        (replace(fuel("x"), composition=MIX), "composition"),
+    ],
+)
+def test_supplied_rejects(bad, field):
+    with pytest.raises(MaterialRequestError) as error:
+        export_material_batch([replace(GOOD, ref="good"), bad])
+    assert [(p.index, p.field) for p in error.value.problems] == [(1, field)]
+
+
+def test_supplied_accepts_every_natural_element():
+    openmc = pytest.importorskip("openmc")
+    natural = {
+        name.split("_")[0].rstrip(string.digits)
+        for name in openmc.data.NATURAL_ABUNDANCE
+    } - {"U"}
+    batch = export_material_batch([
+        supplied(name, replace(MIX, weight_percent={name: 100.0})) for name in natural
+    ])
+    for name in natural:
+        nuclides = batch.resolved[name].content.nuclides
+        assert math.fsum(fraction for _, fraction, _ in nuclides) == pytest.approx(1)
+
+
+def test_single_export_rejects_supplied():
+    with pytest.raises(KeyError, match=SUPPLIED):
+        export_materials([SUPPLIED], temperature_k=300)

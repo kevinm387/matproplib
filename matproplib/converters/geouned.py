@@ -9,7 +9,7 @@ import copy
 import hashlib
 import math
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from numbers import Real
 from pathlib import Path
@@ -22,17 +22,19 @@ from pint.errors import PintError
 
 from matproplib.base import ureg
 from matproplib.conditions import OperationalConditions
+from matproplib.converters.neutronics import OpenMCNeutronicConfig
 from matproplib.library.copper import Bronze
 from matproplib.library.fluids import Helium, Water, borated_water_elements
-from matproplib.library.steel import SS316_L
+from matproplib.library.nickel import Alloy718
+from matproplib.library.steel import SS304, SS316_L
 from matproplib.library.tungsten import PlanseeTungsten
 from matproplib.library.uranium import UO2, uranium_dioxide_elements
 from matproplib.library.zirconium import Zircaloy4
+from matproplib.material import material
+from matproplib.nucleides import Elements
 from matproplib.properties.dependent import Density
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     import openmc
 
     from matproplib.base import References
@@ -41,6 +43,8 @@ if TYPE_CHECKING:
 # Keep public keys independent of display names and numeric IDs.
 _MATERIALS = {
     "copper.Bronze": Bronze,
+    "nickel.Alloy718": Alloy718,
+    "steel.SS304": SS304,
     "steel.SS316_L": SS316_L,
     "tungsten.PlanseeTungsten": PlanseeTungsten,
     "zirconium.Zircaloy4": Zircaloy4,
@@ -128,6 +132,7 @@ def export_materials(
 
 _BORATED_WATER = "fluids.BoratedWater"
 _URANIUM_DIOXIDE = "uranium.UO2"
+_SUPPLIED_ELEMENTS = "supplied.Elements"
 # Bound hydrogen applies to both water keys. Library conversion does not add it.
 _WATER_SCATTERING = (("c_H_in_H2O", 1.0),)
 # Keys that need a supplied density, with their thermal scattering tables.
@@ -136,8 +141,11 @@ _SUPPLIED_DENSITY = {
     "fluids.Water": _WATER_SCATTERING,
     _BORATED_WATER: _WATER_SCATTERING,
     _URANIUM_DIOXIDE: (),
+    _SUPPLIED_ELEMENTS: (),
 }
 _FLUIDS = {"fluids.Helium": Helium, "fluids.Water": Water, _BORATED_WATER: Water}
+# Allowed difference from 100, for rounding in a supplied composition.
+_WEIGHT_PERCENT_TOLERANCE = 1e-6
 
 
 @dataclass(frozen=True)
@@ -183,6 +191,29 @@ class UraniumIsotopes:
 
 
 @dataclass(frozen=True)
+class ElementalComposition:
+    """Composition given as weight percent of natural elements.
+
+    A list that does not add up to 100 within 1e-6 is rejected, not rescaled.
+    Leave out an element that is absent.
+    """
+
+    weight_percent: Mapping[str, float] | Iterable[tuple[str, float]]
+    """Weight percent by element symbol. Kept as pairs, in the order given"""
+    source: str
+    """Citation or derivation of the values"""
+
+    def __post_init__(self):
+        """Keep an unchangeable copy, including any repeated element"""
+        pairs = self.weight_percent
+        if isinstance(pairs, Mapping):
+            pairs = pairs.items()
+        if isinstance(pairs, Iterable) and not isinstance(pairs, str):
+            pairs = tuple(tuple(p) if isinstance(p, list) else p for p in pairs)
+            object.__setattr__(self, "weight_percent", pairs)
+
+
+@dataclass(frozen=True)
 class MaterialRequest:
     """One material in one state, for use in a batch export."""
 
@@ -197,6 +228,8 @@ class MaterialRequest:
     """Required for fluids.BoratedWater and not accepted for other keys"""
     uranium: UraniumIsotopes | None = None
     """Required for uranium.UO2 and not accepted for other keys"""
+    composition: ElementalComposition | None = None
+    """Required for supplied.Elements and not accepted for other keys"""
 
 
 @dataclass(frozen=True)
@@ -355,6 +388,7 @@ class _State:
     conditions: ConditionsSI | None
     boron: tuple[float, float] | None
     uranium: tuple[float, float, float] | None
+    composition: tuple[tuple[str, float], ...] | None
 
     def order(self) -> tuple:
         """Sort key that also handles absent values"""  # noqa: DOC201
@@ -369,6 +403,7 @@ class _State:
             else (conditions.temperature_k, conditions.pressure_pa or 0.0),
             self.boron or (),
             self.uranium or (),
+            self.composition or (),
         )
 
 
@@ -473,6 +508,7 @@ def _check_request(
 
     boron = _check_boron(request, problems)
     uranium = _check_uranium(request, problems)
+    composition = _check_composition(request, problems)
 
     if isinstance(request.density, FinalDensity):
         basis = "prescribed_final"
@@ -491,7 +527,9 @@ def _check_request(
 
     if len(problems) > before:
         return None
-    return _State(key, temperature, density, basis, conditions, boron, uranium)
+    return _State(
+        key, temperature, density, basis, conditions, boron, uranium, composition
+    )
 
 
 def _positive(value, name: str, problems: list[tuple[str, str]]) -> float | None:
@@ -577,6 +615,62 @@ def _check_uranium(
         problems.append(("uranium", str(error)))
         return None
     return tuple(weights.values())
+
+
+def _check_composition(
+    request: MaterialRequest, problems: list[tuple[str, str]]
+) -> tuple[tuple[str, float], ...] | None:
+    composition = request.composition
+    if request.key != _SUPPLIED_ELEMENTS:
+        if composition is not None:
+            problems.append(("composition", f"Only accepted for {_SUPPLIED_ELEMENTS}"))
+        return None
+    if not isinstance(composition, ElementalComposition):
+        problems.append((
+            "composition",
+            f"ElementalComposition is required for {_SUPPLIED_ELEMENTS}",
+        ))
+        return None
+
+    before = len(problems)
+    _check_source(composition.source, "composition.source", problems)
+    name = "composition.weight_percent"
+    pairs = composition.weight_percent
+    if (
+        not isinstance(pairs, tuple)
+        or not pairs
+        or not all(isinstance(p, tuple) and len(p) == 2 for p in pairs)  # noqa: PLR2004
+    ):
+        problems.append((name, "Expected element symbols with weight percentages"))
+        return None
+
+    weights = {}
+    for symbol, value in pairs:
+        if not isinstance(symbol, str) or symbol not in _natural_elements():
+            problems.append((
+                name,
+                f"{symbol!r} is not an element with fixed natural isotopes",
+            ))
+            continue
+        if symbol in weights:
+            problems.append((name, f"Duplicate element {symbol!r}"))
+        weights[symbol] = _positive(value, f"{name}.{symbol}", problems)
+    if len(problems) > before:
+        return None
+    total = math.fsum(weights.values())
+    if abs(total - 100) > _WEIGHT_PERCENT_TOLERANCE:
+        problems.append((name, f"Adds up to {total!r}, not 100"))
+        return None
+    return tuple(sorted(weights.items()))
+
+
+def _natural_elements() -> set[str]:
+    # This leaves out uranium, whose isotopes depend on enrichment.
+    return {
+        element.symbol
+        for element in pt.elements
+        if any(isotope.abundance > 0 for isotope in element)
+    }
 
 
 def _check_final_density(
@@ -680,6 +774,17 @@ def _export_state(
             elements=uranium_dioxide_elements(u234=u234, u235=u235, u236=u236),
             density=supplied,
         )
+    elif state.composition is not None:
+        source = material(
+            "Supplied composition",
+            elements=Elements.model_validate({
+                **{symbol: weight / 100 for symbol, weight in state.composition},
+                "fraction_type": "mass",
+            }),
+            # Export weight fractions, so that they can be compared with the request.
+            converters=OpenMCNeutronicConfig(percent_type="mass"),
+            density=supplied,
+        )()
     else:
         source = (_FLUIDS.get(state.key) or _MATERIALS[state.key])()
     if state.boron is not None:

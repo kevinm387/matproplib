@@ -85,8 +85,8 @@ IDs start at 1 in sorted key order. Repeated keys share a record. Keep the
 key for reuse and the ID mapping with the exported model. Independent exports
 can reuse an ID for a different material, so avoid combining their records.
 Unknown keys raise `KeyError`. The steel density correlation covers 300 to
-1600 K. Bronze, Plansee tungsten and Zircaloy-4 (`zirconium.Zircaloy4`) use their
-library's constant densities.
+1600 K. Bronze, Plansee tungsten, Zircaloy-4 (`zirconium.Zircaloy4`) and
+alloy 718 (`nickel.Alloy718`) use their library's constant densities.
 
 #### Several states in one export
 
@@ -139,10 +139,49 @@ rest is treated as H2O, without the hydrogen and oxygen of boric acid.
 thermal scattering table is added.
 
 Requests share a record only when the material, temperature, density, conditions,
-boron and uranium are all equal. Here `inlet` and `outlet` share one. IDs are unique
-within a batch and can change when its requests change. Any invalid request
-raises `MaterialRequestError`, which lists every problem, and nothing is
+boron, uranium and composition are all equal. Here `inlet` and `outlet` share one.
+IDs are unique within a batch and can change when its requests change. Any invalid
+request raises `MaterialRequestError`, which lists every problem, and nothing is
 exported. Both output methods refuse if an OpenMC material has been edited since
 the export. Each entry of `batch.resolved` also holds the nuclides, conditions and
 library references. The caller remains responsible for giving each region the
 right `ref`.
+
+`steel.SS304` and `nickel.Alloy718` have nominal compositions. Ranges in their
+specifications are represented by their midpoints, and iron is the remainder:
+
+| Element | `steel.SS304` | `nickel.Alloy718` |
+|---|---|---|
+| Midpoint of a range | Cr, Ni | Ni, Cr, Nb with Ta, Mo, Ti, Al |
+| Half of a maximum | Mn, Si, C | |
+| Maximum only, left out | P, S | Co, Mn, Si, Cu, C, P, S, B |
+| Remainder | Fe | Fe |
+
+The limits are in ORNL-6005, Table 2, for SS304 and WANL-TME-1572, Table 1, for
+alloy 718. The densities are from ANL-75-55, Equation 16, and DOE/TIC-10240.
+
+Use `supplied.Elements` to export a composition from another source, such as a
+published list, exactly as given:
+
+```python
+MaterialRequest(
+    "plate",
+    "supplied.Elements",
+    300.0,
+    FinalDensity(7.5, "g/cm^3", source="Your citation"),
+    composition=ElementalComposition({"Fe": 80.0, "Cr": 20.0}, source="Your citation"),
+)
+```
+
+The values are weight percent of natural elements. A list that does not add up to 100
+within 1e-6 is rejected, not rescaled. Exported fractions add up to 1, so rounding
+within that tolerance changes them by at most one part in 10⁸. Repeated elements are
+rejected if the values are given as pairs, such as `[("Fe", 80.0), ("Cr", 20.0)]`.
+Python itself drops a repeated key in a dictionary. Uranium is rejected because its isotopes depend on enrichment. No
+thermal scattering table is added. The request in `batch.resolved` keeps the
+composition, density and their sources.
+
+OpenMC splits natural elements into isotopes with its own abundances. In OpenMC
+0.15.3 they are from the IUPAC Technical Report "Isotopic compositions of the
+elements 2013". A configured cross-section index can change which isotopes are used.
+`content.nuclide_expansion` records this.
