@@ -657,7 +657,7 @@ def _check_composition(
         weights[symbol] = _positive(value, f"{name}.{symbol}", problems)
     if len(problems) > before:
         return None
-    total = math.fsum(weights.values())
+    total = sum(weights.values())
     if abs(total - 100) > _WEIGHT_PERCENT_TOLERANCE:
         problems.append((name, f"Adds up to {total!r}, not 100"))
         return None

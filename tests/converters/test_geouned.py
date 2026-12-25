@@ -933,6 +933,7 @@ WEIGHTS = "composition.weight_percent"
                 [("Fe", 50.0, 50.0)],
                 {"Fe": 99.0},
                 {"Fe": 101.0},
+                {"Fe": 1e308, "Cr": 1e308},
                 {"Fe": 0.8, "Cr": 0.2},
                 [("Fe", 50.0), ("Cr", 20.0), ("Fe", 30.0)],
                 [("Fe", 30.0), ("Cr", 20.0), ("Fe", 80.0)],
@@ -976,3 +977,14 @@ def test_supplied_accepts_every_natural_element():
 def test_single_export_rejects_supplied():
     with pytest.raises(KeyError, match=SUPPLIED):
         export_materials([SUPPLIED], temperature_k=300)
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_supplied_ids_follow_composition():
+    pytest.importorskip("openmc")
+    # Enough lists that a random order would not match by chance.
+    batch = export_material_batch([
+        supplied(str(cr), replace(MIX, weight_percent={"Cr": cr, "Fe": 100.0 - cr}))
+        for cr in range(12, 0, -1)
+    ])
+    assert ids(batch) == {str(cr): cr for cr in range(1, 13)}

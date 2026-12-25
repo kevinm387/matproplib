@@ -158,7 +158,8 @@ specifications are represented by their midpoints, and iron is the remainder:
 | Remainder | Fe | Fe |
 
 The limits are in ORNL-6005, Table 2, for SS304 and WANL-TME-1572, Table 1, for
-alloy 718. The densities are from ANL-75-55, Equation 16, and DOE/TIC-10240.
+alloy 718. ORNL-6005 lists 0.04 to 0.08 % carbon, but gives the minimum as a
+requirement of ASME Code Case N-47, so only the maximum is used. The densities are from ANL-75-55, Equation 16, and DOE/TIC-10240.
 
 Use `supplied.Elements` to export a composition from another source, such as a
 published list, exactly as given:

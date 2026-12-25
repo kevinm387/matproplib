@@ -15,7 +15,8 @@ def at(temperature):
     return OperationalConditions(temperature=temperature)
 
 
-# ORNL-6005, Table 2, ASME general. A maximum is a range from zero.
+# ORNL-6005, Table 2, ASME general. A maximum is a range from zero. The table lists
+# 0.04 to 0.08 for carbon, with the minimum from Code Case N-47, which is not used.
 SS304_RANGES = {
     "Cr": (18.0, 20.0),
     "Ni": (8.0, 10.5),

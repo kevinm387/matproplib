@@ -127,8 +127,11 @@ class SS304(FullMaterial):
     given in the referenced report:
 
     - Chromium and nickel are the midpoints of their ranges.
-    - Manganese, silicon and carbon only have a maximum, and half of it is used.
-      This is a convention, not a measured average.
+    - Manganese and silicon only have a maximum, and half of it is used. This is a
+      convention, not a measured average.
+    - Carbon is also half of its maximum, 0.08 %. The report lists 0.04 to 0.08 %,
+      but gives the minimum as a requirement of ASME Code Case N-47, so it is not
+      used here as a general limit.
     - Phosphorus and sulfur only have a maximum, and are left out.
     - Iron is the remainder.
     """
