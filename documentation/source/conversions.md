@@ -174,15 +174,26 @@ MaterialRequest(
 )
 ```
 
-The values are weight percent of natural elements. A list that does not add up to 100
+The values are weight percent of elements. A list that does not add up to 100
 within 1e-6 is rejected, not rescaled. Exported fractions add up to 1, so rounding
 within that tolerance changes them by at most one part in 10⁸. Repeated elements are
 rejected if the values are given as pairs, such as `[("Fe", 80.0), ("Cr", 20.0)]`.
-Python itself drops a repeated key in a dictionary. Uranium is rejected because its isotopes depend on enrichment. No
-thermal scattering table is added. The request in `batch.resolved` keeps the
-composition, density and their sources.
+Python itself drops a repeated key in a dictionary. Uranium is rejected because its
+isotopes depend on enrichment. No thermal scattering table is added. The request in
+`batch.resolved` keeps the composition, density and their sources.
+
+Boron has its natural isotopes unless `b10_atom_fraction` gives the fraction of its
+atoms that are B-10. The rest are then B-11, and the total mass of boron stays as
+listed. The `source` must cover this value too:
+
+```python
+ElementalComposition(
+    {"Fe": 98.0, "B": 2.0}, source="Your citation", b10_atom_fraction=0.9
+)
+```
 
 OpenMC splits natural elements into isotopes with its own abundances. In OpenMC
 0.15.3 they are from the IUPAC Technical Report "Isotopic compositions of the
 elements 2013". A configured cross-section index can change which isotopes are used.
-`content.nuclide_expansion` records this.
+`content.nuclide_expansion` records this. It does not cover boron with a given B-10
+fraction.

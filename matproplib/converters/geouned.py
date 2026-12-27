@@ -192,8 +192,9 @@ class UraniumIsotopes:
 
 @dataclass(frozen=True)
 class ElementalComposition:
-    """Composition given as weight percent of natural elements.
+    """Composition given as weight percent of elements.
 
+    Elements have their natural isotopes, except boron if ``b10_atom_fraction`` is given.
     A list that does not add up to 100 within 1e-6 is rejected, not rescaled.
     Leave out an element that is absent.
     """
@@ -201,7 +202,9 @@ class ElementalComposition:
     weight_percent: Mapping[str, float] | Iterable[tuple[str, float]]
     """Weight percent by element symbol. Kept as pairs, in the order given"""
     source: str
-    """Citation or derivation of the values"""
+    """Citation or derivation of the values, including any B-10 fraction"""
+    b10_atom_fraction: float | None = None
+    """Fraction of the boron atoms that are B-10, or None for natural boron"""
 
     def __post_init__(self):
         """Keep an unchangeable copy, including any repeated element"""
@@ -272,7 +275,11 @@ class ConditionsSI:
 
 @dataclass(frozen=True)
 class NuclideExpansion:
-    """What decided the isotopes of each natural element."""
+    """What decided the isotopes of each natural element.
+
+    This does not cover isotopes set by the request, such as those of boron with a
+    given B-10 fraction.
+    """
 
     openmc_version: str
     cross_sections: str | None
@@ -389,6 +396,7 @@ class _State:
     boron: tuple[float, float] | None
     uranium: tuple[float, float, float] | None
     composition: tuple[tuple[str, float], ...] | None
+    composition_b10: float | None
 
     def order(self) -> tuple:
         """Sort key that also handles absent values"""  # noqa: DOC201
@@ -404,6 +412,7 @@ class _State:
             self.boron or (),
             self.uranium or (),
             self.composition or (),
+            () if self.composition_b10 is None else (self.composition_b10,),
         )
 
 
@@ -508,7 +517,7 @@ def _check_request(
 
     boron = _check_boron(request, problems)
     uranium = _check_uranium(request, problems)
-    composition = _check_composition(request, problems)
+    composition, composition_b10 = _check_composition(request, problems)
 
     if isinstance(request.density, FinalDensity):
         basis = "prescribed_final"
@@ -528,7 +537,15 @@ def _check_request(
     if len(problems) > before:
         return None
     return _State(
-        key, temperature, density, basis, conditions, boron, uranium, composition
+        key,
+        temperature,
+        density,
+        basis,
+        conditions,
+        boron,
+        uranium,
+        composition,
+        composition_b10,
     )
 
 
@@ -547,6 +564,13 @@ def _positive(value, name: str, problems: list[tuple[str, str]]) -> float | None
 def _check_source(value, name: str, problems: list[tuple[str, str]]):
     if not isinstance(value, str) or not value.strip():
         problems.append((name, "Expected a citation or derivation"))
+
+
+def _check_b10(value, name: str, problems: list[tuple[str, str]]) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, Real) or not 0 <= value <= 1:
+        problems.append((name, f"Expected a scalar from 0 to 1, not {value!r}"))
+        return None
+    return float(value)
 
 
 def _check_boron(
@@ -568,14 +592,8 @@ def _check_boron(
             "boron.mass_ppm_of_solution",
             f"Expected less than 1e6 ppm, not {ppm!r}",
         ))
-    b10 = boron.b10_atom_fraction
-    if isinstance(b10, bool) or not isinstance(b10, Real) or not 0 <= b10 <= 1:
-        problems.append((
-            "boron.b10_atom_fraction",
-            f"Expected a scalar from 0 to 1, not {b10!r}",
-        ))
-        return None
-    return None if ppm is None else (ppm, float(b10))
+    b10 = _check_b10(boron.b10_atom_fraction, "boron.b10_atom_fraction", problems)
+    return None if ppm is None or b10 is None else (ppm, b10)
 
 
 def _check_uranium(
@@ -619,21 +637,24 @@ def _check_uranium(
 
 def _check_composition(
     request: MaterialRequest, problems: list[tuple[str, str]]
-) -> tuple[tuple[str, float], ...] | None:
+) -> tuple[tuple[tuple[str, float], ...] | None, float | None]:
     composition = request.composition
     if request.key != _SUPPLIED_ELEMENTS:
         if composition is not None:
             problems.append(("composition", f"Only accepted for {_SUPPLIED_ELEMENTS}"))
-        return None
+        return None, None
     if not isinstance(composition, ElementalComposition):
         problems.append((
             "composition",
             f"ElementalComposition is required for {_SUPPLIED_ELEMENTS}",
         ))
-        return None
+        return None, None
 
     before = len(problems)
     _check_source(composition.source, "composition.source", problems)
+    b10 = composition.b10_atom_fraction
+    if b10 is not None:
+        b10 = _check_b10(b10, "composition.b10_atom_fraction", problems)
     name = "composition.weight_percent"
     pairs = composition.weight_percent
     if (
@@ -642,7 +663,7 @@ def _check_composition(
         or not all(isinstance(p, tuple) and len(p) == 2 for p in pairs)  # noqa: PLR2004
     ):
         problems.append((name, "Expected element symbols with weight percentages"))
-        return None
+        return None, None
 
     weights = {}
     for symbol, value in pairs:
@@ -655,13 +676,18 @@ def _check_composition(
         if symbol in weights:
             problems.append((name, f"Duplicate element {symbol!r}"))
         weights[symbol] = _positive(value, f"{name}.{symbol}", problems)
+    if composition.b10_atom_fraction is not None and "B" not in weights:
+        problems.append((
+            "composition.b10_atom_fraction",
+            "Not accepted because the composition has no boron",
+        ))
     if len(problems) > before:
-        return None
+        return None, None
     total = sum(weights.values())
     if abs(total - 100) > _WEIGHT_PERCENT_TOLERANCE:
         problems.append((name, f"Adds up to {total!r}, not 100"))
-        return None
-    return tuple(sorted(weights.items()))
+        return None, None
+    return tuple(sorted(weights.items())), b10
 
 
 def _natural_elements() -> set[str]:
@@ -775,10 +801,13 @@ def _export_state(
             density=supplied,
         )
     elif state.composition is not None:
+        weights = dict(state.composition)
+        if state.composition_b10 is not None:
+            weights |= _boron_isotopes(weights.pop("B"), state.composition_b10)
         source = material(
             "Supplied composition",
             elements=Elements.model_validate({
-                **{symbol: weight / 100 for symbol, weight in state.composition},
+                **{name: weight / 100 for name, weight in weights.items()},
                 "fraction_type": "mass",
             }),
             # Export weight fractions, so that they can be compared with the request.
@@ -824,6 +853,14 @@ def _export_state(
     )
     record = MaterialExport(state.key, material_id, state.density_g_cm3, native)
     return record, content, evidence, _material_xml(native)
+
+
+def _boron_isotopes(weight: float, b10_atom_fraction: float) -> dict[str, float]:
+    """Split a weight of boron, leaving out an isotope with no atoms."""  # noqa: DOC201
+    b10 = b10_atom_fraction * pt.B[10].mass
+    b11 = (1 - b10_atom_fraction) * pt.B[11].mass
+    weights = {"B10": weight * b10 / (b10 + b11), "B11": weight * b11 / (b10 + b11)}
+    return {name: value for name, value in weights.items() if value > 0}
 
 
 def _evidence(source: Material, state: _State, *, from_model: bool) -> MaterialEvidence:
