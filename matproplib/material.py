@@ -59,6 +59,7 @@ from matproplib.properties.dependent import (
     CoerciveField,
     Density,
     DependentPhysicalProperty,
+    DynamicViscosity,
     ElectricalResistivity,
     MagneticSaturation,
     MagneticSusceptibility,
@@ -266,6 +267,9 @@ class FullMaterial(
     )
     specific_heat_capacity: UndefinedProperty | SpecificHeatCapacity = field_alias_path(
         "specific_heat_capacity", "properties"
+    )
+    dynamic_viscosity: UndefinedProperty | DynamicViscosity = field_alias_path(
+        "dynamic_viscosity", "properties"
     )
     electrical_resistivity: UndefinedProperty | ElectricalResistivity = field_alias_path(
         "electrical_resistivity", "properties"

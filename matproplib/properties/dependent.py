@@ -391,7 +391,7 @@ class Density(DependentPhysicalProperty):
                 )
 
         if "b-cm" in unit:
-            unit = unit.replace("b-cm", "(b.cm)")
+            unit = unit.replace("b-cm", "(b*cm)")
 
         return cls(value=tval, unit=unit.replace("atom", "amu"))
 
@@ -425,19 +425,25 @@ class CoerciveField(DependentPhysicalProperty):
 class ThermalConductivity(DependentPhysicalProperty):
     """Thermal conductivity"""
 
-    unit: Unit | str = "W/(m.K)"
+    unit: Unit | str = "W/(m*K)"
+
+
+class DynamicViscosity(DependentPhysicalProperty):
+    """Dynamic viscosity"""
+
+    unit: Unit | str = "Pa*s"
 
 
 class MagneticSaturation(DependentPhysicalProperty):
     """Magnetic Saturation"""
 
-    unit: Unit | str = "A.m^2/kg"
+    unit: Unit | str = "A*m^2/kg"
 
 
 class ViscousRemanentMagnetism(DependentPhysicalProperty):
     """Viscous remanent magnetism"""
 
-    unit: Unit | str = "A.m^2/kg"
+    unit: Unit | str = "A*m^2/kg"
 
 
 class SpecificHeatCapacity(DependentPhysicalProperty):
@@ -455,7 +461,7 @@ class CoefficientThermalExpansion(DependentPhysicalProperty):
 class ElectricalResistivity(DependentPhysicalProperty):
     """Electrical resistivity"""
 
-    unit: Unit | str = "ohm.m"
+    unit: Unit | str = "ohm*m"
 
 
 class Stress(DependentPhysicalProperty):

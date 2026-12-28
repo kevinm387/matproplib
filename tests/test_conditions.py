@@ -179,6 +179,34 @@ class TestConditionModification:
             'unit=Unit("centimeter ** 3") lower=None upper=None))'
         )
 
+    @pytest.mark.parametrize(
+        ("temperature", "does_match"),
+        [
+            ([300, 350, 400], None),
+            ([299, 350], "299.00 K.* lower than lower bound 300.00 K"),
+            ([350, 401], "401.00 K.* higher than upper bound 400.00 K"),
+            ([200, 500], "200.00 K.* lower than lower bound"),
+            ([500, 20000], "2e.04 K.* higher than upper bound"),
+        ],
+    )
+    def test_every_array_value_is_checked(self, temperature, does_match):
+        config = DependentPropertyConditionConfig(temperature=("K", 300, 400))
+        op_cond = OperationalConditions(temperature=np.array(temperature))
+        mod_op_cond = modify_conditions(op_cond, config)
+
+        if does_match is None:
+            check_conditions(mod_op_cond, config)
+        else:
+            with pytest.raises(ValueError, match=does_match):
+                check_conditions(mod_op_cond, config)
+
+    def test_array_bounds_use_the_configured_unit(self):
+        config = DependentPropertyConditionConfig(temperature=("degC", 0, 100))
+        op_cond = OperationalConditions(temperature=np.array([300.0, 400.0]))
+
+        with pytest.raises(ValueError, match=r"126.85 °C.* higher than upper bound"):
+            check_conditions(modify_conditions(op_cond, config), config)
+
     def test_op_cond_config_raises_ValueError_on_unknown_config(self):
         with pytest.raises(ValueError, match="unknown"):
             DependentPropertyConditionConfig(volume=(1e6, 3e6))

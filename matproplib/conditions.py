@@ -285,7 +285,7 @@ def check_conditions(
     op_cond: ModifiedOperationalConditions,
     op_cond_config: DependentPropertyConditionConfig,
 ):
-    """Check condtions are within range of condition configuration
+    """Check that every condition value is within its configured range
 
     Raises
     ------
@@ -295,14 +295,17 @@ def check_conditions(
     empty = PropertyConfig()
     for name, cond in op_cond:
         cond_conf = getattr(op_cond_config, name, empty)
-        if cond_conf.lower is not None and np.less(cond, cond_conf.lower).all():
+        # Every value of an array must be in range. Report the furthest one out.
+        if cond_conf.lower is not None and np.less(cond.value, cond_conf.lower).any():
             raise ValueError(
-                f"Operating condition '{name}' ({_format_value(cond)}) lower"
+                f"Operating condition '{name}'"
+                f" ({_format_value(np.nanmin(cond.value), cond.unit)}) lower"
                 f" than lower bound {_format_value(cond_conf.lower, cond_conf.unit)}"
             )
-        if cond_conf.upper is not None and np.greater(cond, cond_conf.upper).all():
+        if cond_conf.upper is not None and np.greater(cond.value, cond_conf.upper).any():
             raise ValueError(
-                f"Operating condition '{name} ({_format_value(cond)})' higher"
+                f"Operating condition '{name}"
+                f" ({_format_value(np.nanmax(cond.value), cond.unit)})' higher"
                 f" than upper bound {_format_value(cond_conf.upper, cond_conf.unit)}"
             )
 
