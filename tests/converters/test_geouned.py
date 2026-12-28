@@ -988,3 +988,123 @@ def test_supplied_ids_follow_composition():
         for cr in range(12, 0, -1)
     ])
     assert ids(batch) == {str(cr): cr for cr in range(1, 13)}
+
+
+# A made-up glass, with isotope masses in g/mol from the 2020 Atomic Mass Evaluation.
+GLASS = ElementalComposition(
+    {"O": 53.0, "Si": 37.0, "Na": 4.0, "B": 6.0},
+    source="composition source",
+    b10_atom_fraction=0.25,
+)
+GLASS_RHO = FinalDensity(2.5, "g/cm^3", source="density source")
+B10_MASS, B11_MASS = 10.012936862, 11.009305166
+
+
+def glass(ref, b10=0.25, **kwargs):
+    composition = replace(GLASS, b10_atom_fraction=b10)
+    return supplied(ref, composition, GLASS_RHO, **kwargs)
+
+
+@pytest.mark.parametrize("b10", [0, 0.25, 0.9, 1])
+def test_supplied_boron_isotopes(no_index, b10):
+    # Atoms per barn-cm from density, weight percent and mass alone.
+    def atoms(percent, mass):
+        return 2.5 * percent / 100 / mass * 0.602214076
+
+    data = no_index.data
+    expected = {}
+    for symbol, percent in [("O", 53.0), ("Si", 37.0), ("Na", 4.0)]:
+        natural = dict(data.isotopes(symbol))
+        mass = sum(share * data.atomic_mass(name) for name, share in natural.items())
+        for name, share in natural.items():
+            expected[name] = share * atoms(percent, mass)
+    boron = atoms(6.0, b10 * B10_MASS + (1 - b10) * B11_MASS)
+    expected |= {"B10": b10 * boron, "B11": (1 - b10) * boron}
+    expected = {name: density for name, density in expected.items() if density > 0}
+
+    item = export_material_batch([glass("a", b10)]).resolved["a"]
+    native = item.record.openmc_material
+    assert native.get_nuclide_atom_densities() == pytest.approx(expected, rel=1e-7)
+    found = {name: fraction for name, fraction, _ in item.content.nuclides}
+    assert found.get("B10", 0) + found.get("B11", 0) == pytest.approx(0.06, rel=1e-12)
+
+    # The request holds the value, and nothing calls this boron natural.
+    assert item.request.composition.b10_atom_fraction == b10
+    assert item.content.nuclide_expansion.missing_isotopes == ()
+    assert item.evidence.composition_reference is None
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_supplied_boron_default_is_natural(no_index):
+    from lxml import etree  # noqa: PLC0415
+
+    composition = ElementalComposition({"B": 100.0}, source="composition source")
+    assert composition.b10_atom_fraction is None
+    batch = export_material_batch([supplied("a", composition, GLASS_RHO)])
+
+    direct = no_index.Material(1, name="Supplied composition", temperature=600.0)
+    direct.add_element("B", 1.0, "wo")
+    direct.set_density("g/cm3", 2.5)
+    exported = batch.records[0].openmc_material
+    assert etree.tostring(exported.to_xml_element()) == etree.tostring(
+        direct.to_xml_element()
+    )
+
+
+@pytest.mark.filterwarnings("ignore:Another Material instance")
+def test_supplied_boron_sharing(no_index):
+    natural = dict(no_index.data.isotopes("B"))["B10"]
+    batch = export_material_batch([
+        glass("high", 0.9),
+        glass("a"),
+        glass("same"),
+        replace(glass("source"), composition=replace(GLASS, source="another source")),
+        glass("none", 0),
+        glass("default", None),
+        glass("natural", natural),
+    ])
+    # An explicit value is kept apart from the default, even if it is the natural one.
+    assert ids(batch) == {
+        "default": 1,
+        "none": 2,
+        "natural": 3,
+        "a": 4,
+        "same": 4,
+        "source": 4,
+        "high": 5,
+    }
+    default, explicit = (
+        batch.resolved[ref].record.openmc_material.get_nuclide_atom_densities()
+        for ref in ("default", "natural")
+    )
+    assert explicit == pytest.approx(default, rel=1e-7)
+
+
+@pytest.mark.parametrize(
+    "bad", [-0.1, 1.1, math.nan, math.inf, -math.inf, True, False, "0.2", 0.2j, [0.2]]
+)
+def test_supplied_boron_rejects(bad):
+    with pytest.raises(MaterialRequestError) as error:
+        export_material_batch([replace(GOOD, ref="good"), glass("x", bad)])
+    assert [(p.index, p.ref, p.field) for p in error.value.problems] == [
+        (1, "x", "composition.b10_atom_fraction")
+    ]
+
+
+@pytest.mark.parametrize("b10", [0, 0.25])
+def test_supplied_boron_rejects_without_boron(b10):
+    composition = ElementalComposition({"Fe": 100.0}, "source", b10_atom_fraction=b10)
+    with pytest.raises(MaterialRequestError, match="has no boron") as error:
+        export_material_batch([supplied("x", composition)])
+    assert [p.field for p in error.value.problems] == ["composition.b10_atom_fraction"]
+
+
+def test_supplied_boron_reports_every_problem():
+    composition = ElementalComposition({"Fe": 50.0, "B": -1.0}, "", b10_atom_fraction=2)
+    with pytest.raises(MaterialRequestError) as error:
+        export_material_batch([supplied("x", composition)])
+    assert [p.field for p in error.value.problems] == [
+        "composition.source",
+        "composition.b10_atom_fraction",
+        f"{WEIGHTS}.B",
+    ]

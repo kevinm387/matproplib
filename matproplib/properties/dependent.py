@@ -428,6 +428,12 @@ class ThermalConductivity(DependentPhysicalProperty):
     unit: Unit | str = "W/(m*K)"
 
 
+class DynamicViscosity(DependentPhysicalProperty):
+    """Dynamic viscosity"""
+
+    unit: Unit | str = "Pa*s"
+
+
 class MagneticSaturation(DependentPhysicalProperty):
     """Magnetic Saturation"""
 
