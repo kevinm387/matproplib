@@ -14,6 +14,7 @@ from matproplib.material import FullMaterial, material
 from matproplib.nucleides import Elements
 from matproplib.properties.dependent import (
     Density,
+    DynamicViscosity,
     SpecificHeatCapacity,
     ThermalConductivity,
 )
@@ -80,6 +81,17 @@ Water = material(
         thermal_conductivity=ThermalConductivity(
             value=lambda oc: PropsSI(
                 "CONDUCTIVITY",
+                "T",
+                oc.temperature.value,
+                "P",
+                oc.pressure.value,
+                "Water",
+            ),
+            op_cond_config={"temperature": ("K", 273.153)},
+        ),
+        dynamic_viscosity=DynamicViscosity(
+            value=lambda oc: PropsSI(
+                "VISCOSITY",
                 "T",
                 oc.temperature.value,
                 "P",

@@ -13,6 +13,7 @@
 | thermal_conductivity               | W·m/K         | Thermal conductivity.
 | coefficient_thermal_expansion      | K⁻¹           | Coefficient of thermal expansion (CTE).                           |
 | specific_heat_capacity             | J/kg/K        | Specific heat capacity.                                           |
+| dynamic_viscosity                  | Pa·s          | Dynamic viscosity.                                                |
 | electrical_resistivity             | Ω·m           | Electrical resistivity.                                           |
 | magnetic_saturation                | A·m²/kg       | Magnetic saturation.                                              |
 | magnetic_susceptibility            | —             | Magnetic susceptibility.                                          |

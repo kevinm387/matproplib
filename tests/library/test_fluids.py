@@ -12,6 +12,7 @@ fluids_and_props = [
     (Water, "Water", "density", "DMASS"),
     (Water, "Water", "specific_heat_capacity", "CPMASS"),
     (Water, "Water", "thermal_conductivity", "CONDUCTIVITY"),
+    (Water, "Water", "dynamic_viscosity", "VISCOSITY"),
     (Air, "Air", "density", "DMASS"),
     (Air, "Air", "specific_heat_capacity", "CPMASS"),
     (Air, "Air", "thermal_conductivity", "CONDUCTIVITY"),
@@ -57,3 +58,17 @@ def test_fluid_properties(fluid_class, fluid_name, prop_func, coolprop_key, t, p
     )
 
     assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("t", "density", "expected"),
+    [(298.15, 998, 889.735100e-6), (873.15, 600, 77.430195e-6)],
+)
+def test_water_viscosity_matches_iapws(t, density, expected):
+    """Computer-program verification values of IAPWS R12-08, table 4."""
+    p = PropsSI("P", "T", t, "D", density, "Water")
+    water = Water()
+    result = water.dynamic_viscosity(OperationalConditions(temperature=t, pressure=p))
+
+    assert result == pytest.approx(expected, rel=1e-8)
+    assert str(water.dynamic_viscosity.unit) == "pascal * second"

@@ -29,6 +29,7 @@ from matproplib.properties.dependent import (
     Density,
     DependentPhysicalProperty,
     DependentPhysicalPropertyTD,
+    DynamicViscosity,
     ElectricalResistivity,
     MagneticSaturation,
     MagneticSusceptibility,
@@ -93,6 +94,7 @@ class DefaultProperties(Properties, Generic[SuperconductingParameterisationT_co]
     specific_heat_capacity: UndefinedProperty | SpecificHeatCapacity = (
         UndefinedProperty()
     )
+    dynamic_viscosity: UndefinedProperty | DynamicViscosity = UndefinedProperty()
     electrical_resistivity: UndefinedProperty | ElectricalResistivity = (
         UndefinedProperty()
     )
@@ -141,6 +143,7 @@ def props(  # noqa: PLR0913
     bulk_modulus: BulkModulus | Ldefine = False,
     coefficient_thermal_expansion: CoefficientThermalExpansion | Ldefine = False,
     specific_heat_capacity: SpecificHeatCapacity | Ldefine = False,
+    dynamic_viscosity: DynamicViscosity | Ldefine = False,
     electrical_resistivity: ElectricalResistivity | Ldefine = False,
     magnetic_saturation: MagneticSaturation | Ldefine = False,
     magnetic_susceptibility: MagneticSusceptibility | Ldefine = False,
@@ -182,6 +185,7 @@ def props(  # noqa: PLR0913
         "bulk_modulus": bulk_modulus,
         "coefficient_thermal_expansion": coefficient_thermal_expansion,
         "specific_heat_capacity": specific_heat_capacity,
+        "dynamic_viscosity": dynamic_viscosity,
         "electrical_resistivity": electrical_resistivity,
         "magnetic_saturation": magnetic_saturation,
         "magnetic_susceptibility": magnetic_susceptibility,
